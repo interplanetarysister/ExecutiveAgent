@@ -57,5 +57,9 @@ curl https://executive-agent-research.michelle-rogers-executive.workers.dev/mcp 
 with the agent key it returns the two filing tools; `tools/call
 file_knowledge` filed a real knowledge entry (submission_count 6,
 `audit_stored: true`); unknown tool returns JSON-RPC `-32602`; `GET`
-returns 405. Owner-side tools are implemented but not yet live-tested —
-that needs an owner session.
+returns 405. Owner-side tools verified live 2026-11-30 21:34 PST with an
+owner JWT: `tools/list` returned all five owner tools (`agent_chat`,
+`verify_entry`, `judge_submission`, `list_knowledge`, `list_documents`);
+`tools/call agent_chat` replied "Hello, I'm Michelle Rogers, Executive
+Agent for Interplanetary Fund." (model `@cf/meta/llama-3.1-8b-fast-v2`);
+`tools/call list_knowledge` returned the three newest entries.
