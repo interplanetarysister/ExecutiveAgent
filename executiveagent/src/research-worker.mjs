@@ -348,17 +348,20 @@ async function agentKnowledge(request, env) {
     researchId = resRes.data[0].id;
   }
 
-  // 4. Audit trail and agent counters — best effort, mirroring the
-  // recording contract's audit row and the submission route's counters.
-  await serviceRest(env, { table: "audit_log", method: "POST", body: {
+  // 4. Audit trail and agent counters — best effort for the write, but
+  // never silent: the response reports whether each one landed, so a
+  // caller can see a missing audit row instead of assuming it exists
+  // (a live filing on 2026-11-30 wrote its knowledge + research rows
+  // while its audit insert failed without a trace).
+  const auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
     actor: agent.name, action: "record_finding", target: p.title.trim(),
     target_type: "knowledge", target_id: knowledge.id, result: "ok",
     detail: { verification: knowledgeVerification, via: "/v1/agent/knowledge", research_id: researchId, deduped },
   } });
   const count = (agent.submission_count ?? 0) + 1;
-  await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: now } });
+  const countRes = await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: now } });
 
-  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count }, 201);
+  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, counters_updated: countRes.ok }, 201);
 }
 
 // --- Verifier (mirrors verifier.server.js) --------------------------------
