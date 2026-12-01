@@ -577,6 +577,119 @@ async function agentChat(request, env, token) {
   return json({ reply, model, agent: agent.name });
 }
 
+// --- MCP endpoint (POST /mcp) ------------------------------------------------
+// Streamable HTTP transport (MCP 2025-03-26) with plain JSON responses; no
+// SSE stream is offered (GET returns 405). The same two auth modes as the
+// REST routes apply: a registered agent key (Bearer) unlocks the filing
+// tools, an owner/admin Supabase JWT unlocks chat, verification, judging
+// and reads. initialize and ping need no auth; tools/list and tools/call do.
+// Tool calls reuse the existing handlers by building a synthetic Request
+// with the tool arguments as its JSON body, so MCP and REST can never drift.
+const MCP_PROTOCOL_VERSION = "2025-03-26";
+const MCP_SERVER_INFO = { name: "executive-agent-research", version: "1.0.0" };
+
+const MCP_TOOLS = [
+  { name: "file_knowledge", auth: "agent", description: "File one researched finding into the executive knowledge base (POST /v1/agent/knowledge). Claim source-checked only for a source actually opened and read; otherwise the finding is filed unverified.", inputSchema: { type: "object", properties: { department: { type: "string", description: "Office area, e.g. leadership, finance, technology, relationships, ifund" }, topic: { type: "string" }, title: { type: "string" }, summary: { type: "string" }, source_url: { type: "string" }, source_name: { type: "string" }, verification: { type: "string", enum: ["unverified", "source-checked"] } }, required: ["department", "topic", "title", "summary"] } },
+  { name: "submit_research", auth: "agent", description: "Submit a research entry with sources for verification (POST /v1/agent/research).", inputSchema: { type: "object", properties: { title: { type: "string" }, topic: { type: "string" }, summary: { type: "string" }, body: { type: "string" }, domain: { type: "string", enum: ["technology", "industry", "policy", "other"] }, owner_id: { type: "string" }, sources: { type: "array", items: { type: "object", properties: { title: { type: "string" }, url: { type: "string" }, publisher: { type: "string" }, published_date: { type: "string" }, source_type: { type: "string" }, excerpt: { type: "string" }, credibility_note: { type: "string" } }, required: ["title"] } } }, required: ["title"] } },
+  { name: "agent_chat", auth: "owner", description: "Chat with a registered executive agent using its registry chat configuration (POST /v1/chat).", inputSchema: { type: "object", properties: { agent_id: { type: "string" }, messages: { type: "array", items: { type: "object", properties: { role: { type: "string", enum: ["user", "assistant"] }, content: { type: "string" } }, required: ["role", "content"] } } }, required: ["agent_id", "messages"] } },
+  { name: "verify_entry", auth: "owner", description: "Verify a research entry and record the verdict (POST /v1/verify).", inputSchema: { type: "object", properties: { entry_id: { type: "string" } }, required: ["entry_id"] } },
+  { name: "judge_submission", auth: "owner", description: "Judge a submission against its category criteria (POST /v1/judge). Never changes a criterion definition.", inputSchema: { type: "object", properties: { submission_id: { type: "string" } }, required: ["submission_id"] } },
+  { name: "list_knowledge", auth: "owner", description: "List knowledge entries, newest first.", inputSchema: { type: "object", properties: { department: { type: "string" }, topic: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
+  { name: "list_documents", auth: "owner", description: "List the owner's stored R2 documents.", inputSchema: { type: "object", properties: { prefix: { type: "string" } } } },
+];
+
+const mcpJson = (body, status = 200) => json(body, status);
+const mcpError = (id, code, message) => mcpJson({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+
+async function mcpAuth(request, env) {
+  const agentAuth = await authenticateAgent(request, env);
+  if (!agentAuth.error) return { kind: "agent", agent: agentAuth.agent };
+  if (agentAuth.error.status === 403) return { error: agentAuth.error };
+  const ownerAuth = await authenticate(request, env);
+  if (!ownerAuth.error) return { kind: "owner", id: ownerAuth.id, token: ownerAuth.token };
+  if (ownerAuth.error.status === 403) return { error: ownerAuth.error };
+  return { error: json({ error: "Authentication required" }, 401) };
+}
+
+function mcpInnerRequest(request, args) {
+  return new Request("https://mcp.internal/v1", { method: "POST", headers: { "content-type": "application/json", authorization: request.headers.get("authorization") || "" }, body: JSON.stringify(args ?? {}) });
+}
+
+async function mcpCallResult(response) {
+  const status = response.status;
+  let data = null;
+  try { data = await response.json(); } catch { data = null; }
+  if (status >= 400) {
+    const msg = (data && data.error) || ("Request failed with status " + status);
+    return { content: [{ type: "text", text: msg }], isError: true };
+  }
+  return { content: [{ type: "text", text: JSON.stringify(data) }] };
+}
+
+async function mcpListKnowledge(env, token, args) {
+  const limit = Math.min(100, Math.max(1, Number(args?.limit) || 20));
+  let query = "select=id,department,topic,title,verification,created_at&order=created_at.desc&limit=" + limit;
+  if (typeof args?.department === "string" && args.department) query += "&department=eq." + encodeURIComponent(args.department);
+  if (typeof args?.topic === "string" && args.topic) query += "&topic=eq." + encodeURIComponent(args.topic);
+  const res = await memberRest(env, token, { table: "knowledge", query });
+  if (!res.ok) return json({ error: "Could not list knowledge entries" }, 502);
+  return json({ entries: Array.isArray(res.data) ? res.data : [] });
+}
+
+async function mcpListDocuments(env, userId, args) {
+  if (!env.RESEARCH_BUCKET) return json({ error: "Storage unavailable" }, 503);
+  const prefix = typeof args?.prefix === "string" ? args.prefix : "";
+  if (prefix && !validKey(prefix)) return json({ error: "Invalid prefix" }, 400);
+  const result = await env.RESEARCH_BUCKET.list({ prefix: "documents/" + userId + "/" + prefix, limit: 100 });
+  return json({ objects: result.objects.map(x => ({ name: x.key.slice(("documents/" + userId + "/").length), size: x.size, uploaded: x.uploaded })), truncated: result.truncated });
+}
+
+async function handleMcp(request, env) {
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  let body;
+  try { body = await request.json(); } catch { return mcpError(null, -32700, "Parse error"); }
+  if (Array.isArray(body)) return mcpError(null, -32600, "Invalid Request");
+  if (body && typeof body === "object" && typeof body.method === "string" && body.method.startsWith("notifications/") && body.id === undefined) {
+    return new Response(null, { status: 202 });
+  }
+  if (!body || typeof body !== "object" || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
+    return mcpError(body?.id ?? null, -32600, "Invalid Request");
+  }
+  const id = body.id ?? null;
+  if (body.method === "initialize") {
+    const requested = body.params?.protocolVersion;
+    const protocolVersion = typeof requested === "string" && requested ? requested : MCP_PROTOCOL_VERSION;
+    return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents." } });
+  }
+  if (body.method === "ping") return mcpJson({ jsonrpc: "2.0", id, result: {} });
+  if (body.method === "tools/list" || body.method === "tools/call") {
+    const auth = await mcpAuth(request, env);
+    if (auth.error) return auth.error;
+    if (body.method === "tools/list") {
+      const tools = MCP_TOOLS.filter(t => t.auth === auth.kind).map(({ auth: _auth, ...rest }) => rest);
+      return mcpJson({ jsonrpc: "2.0", id, result: { tools } });
+    }
+    const params = body.params ?? {};
+    if (typeof params.name !== "string" || !params.name) return mcpError(id, -32602, "Tool name is required");
+    const tool = MCP_TOOLS.find(t => t.name === params.name);
+    if (!tool) return mcpError(id, -32602, "Unknown tool: " + params.name);
+    if (tool.auth !== auth.kind) return mcpError(id, -32602, "Tool " + params.name + " requires " + tool.auth + " authentication");
+    const args = params.arguments ?? {};
+    if (typeof args !== "object" || Array.isArray(args)) return mcpError(id, -32602, "Tool arguments must be an object");
+    let response;
+    if (params.name === "file_knowledge") response = await agentKnowledge(mcpInnerRequest(request, args), env);
+    else if (params.name === "submit_research") response = await agentResearch(mcpInnerRequest(request, args), env);
+    else if (params.name === "agent_chat") response = await agentChat(mcpInnerRequest(request, args), env, auth.token);
+    else if (params.name === "verify_entry") response = await verifyEntry(mcpInnerRequest(request, args), env, auth.token);
+    else if (params.name === "judge_submission") response = await judgeSubmission(mcpInnerRequest(request, args), env, auth.token);
+    else if (params.name === "list_knowledge") response = await mcpListKnowledge(env, auth.token, args);
+    else if (params.name === "list_documents") response = await mcpListDocuments(env, auth.id, args);
+    const result = await mcpCallResult(response);
+    return mcpJson({ jsonrpc: "2.0", id, result });
+  }
+  return mcpError(id, -32601, "Method not found: " + body.method);
+}
+
 async function handle(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
@@ -589,6 +702,9 @@ async function handle(request, env) {
     if (url.pathname === "/v1/agent/knowledge") {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);
       return agentKnowledge(request, env);
+    }
+    if (url.pathname === "/mcp") {
+      return handleMcp(request, env);
     }
     if (["/v1/verify", "/v1/judge", "/v1/chat"].includes(url.pathname)) {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);
