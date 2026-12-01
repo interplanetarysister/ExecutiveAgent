@@ -480,11 +480,21 @@ async function browserRead(request, env) {
   const task = await insertBrowserTask(env, { agent_id: agent.id, kind: "direct", url, goal, status: "running" });
   if (!task) return json({ error: "Could not record the browser task" }, 502);
   const started = Date.now();
-  let markdown = null, qaError = null;
+  let markdown = null, qaError = null, pageStatus = null;
   try {
     const res = await env.BROWSER.quickAction("markdown", { url, gotoOptions: { timeout: BROWSER_QUICKACTION_TIMEOUT_MS } });
     if (!res.ok) { qaError = "Browser Run returned status " + res.status; try { await res.body?.cancel(); } catch { /* body already gone */ } }
-    else markdown = await res.text();
+    else {
+      const raw = await res.text();
+      // The markdown Quick Action answers {"success":true,"result":"<markdown>","meta":{...}}.
+      let envelope = null;
+      try { envelope = JSON.parse(raw); } catch { envelope = null; }
+      if (envelope && typeof envelope === "object") {
+        if (envelope.success === false) qaError = "Browser Run could not read the page: " + (envelope.error || envelope.message || "unknown error");
+        else if (typeof envelope.result === "string") { markdown = envelope.result; pageStatus = envelope.meta && typeof envelope.meta.status === "number" ? envelope.meta.status : null; }
+        else markdown = raw;
+      } else markdown = raw;
+    }
   } catch (e) { qaError = "Browser Run failed: " + (e && e.message ? e.message : "unknown error"); }
   const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
   await browserBudgetAdd(env, seconds);
@@ -497,7 +507,7 @@ async function browserRead(request, env) {
   const kept = truncated ? markdown.slice(0, BROWSER_MAX_MARKDOWN_CHARS) : markdown;
   await updateBrowserTask(env, task.id, { status: "done", result_text: kept, result_summary: "Read " + url + " (" + markdown.length + " chars" + (truncated ? ", truncated to " + BROWSER_MAX_MARKDOWN_CHARS : "") + ")", browser_seconds: seconds, completed_at: now });
   const after = await browserBudgetRead(env);
-  return json({ task_id: task.id, url, markdown: kept, chars: markdown.length, truncated, browser_seconds: seconds, daily_seconds_used: after.ok ? after.seconds : budget.seconds + seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP });
+  return json({ task_id: task.id, url, markdown: kept, chars: markdown.length, truncated, page_status: pageStatus, browser_seconds: seconds, daily_seconds_used: after.ok ? after.seconds : budget.seconds + seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP });
 }
 
 // --- Direct browser screenshot (POST /v1/agent/browser-screenshot) ---------
