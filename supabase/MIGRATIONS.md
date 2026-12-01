@@ -212,6 +212,13 @@ which applies exactly this manifest.
   header: pre-existing duplicates would make the unique index fail.
 - **Header status:** Source-only; NOT applied to the live project.
 
+### 16. `supabase/migrations/20261130_set_michelle_rogers_agent_parameters.sql`
+
+- **Purpose:** Sets the chat Parameters for the "Michelle Rogers — Executive Agent" registry row in `executive.agents`: a `system_prompt` grounded in the repo's standing briefs, `model` corrected to the Worker's actual Workers AI model (`@cf/meta/llama-3.1-8b-instruct`), and `temperature` 0.7, `max_tokens` 4096, `max_messages` 20, `sort_order` 0, `requires_user_context` false, `is_active` true set explicitly (previously silent defaults); `tools` stays `[]` (chat performs no tool execution). `api_key_hash` / `api_key_hint` are untouched and stay NULL until activation.
+- **Prerequisites:** Requires the Veritas agents registry columns (step 13) and the registration row (step 15).
+- **Header status:** Applied live 2026-11-30 to project `bimmfmydbmooarobilsq` and verified by re-reading the row; audit row `set_agent_parameters` recorded.
+
+
 ## DO NOT APPLY
 
 ### `executiveagent/supabase/migrations/20231123_init.sql`
