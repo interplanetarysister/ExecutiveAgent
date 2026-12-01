@@ -174,7 +174,7 @@ async function authenticateAgent(request, env) {
   if (!match) return { error: json({ error: "Authentication required" }, 401) };
   if (!env[SERVICE_KEY_ENV]) return { error: json({ error: "Agent access has not been configured" }, 503) };
   const hash = await sha256Hex(match[1]);
-  const found = await serviceRest(env, { table: "agents", query: "api_key_hash=" + eq(hash) + "&select=id,name,status,submission_count" });
+  const found = await serviceRest(env, { table: "agents", query: "api_key_hash=" + eq(hash) + "&select=id,name,status,submission_count,capabilities" });
   if (!found.ok) return { error: json({ error: "Agent lookup unavailable" }, 503) };
   const agent = Array.isArray(found.data) ? found.data[0] : null;
   if (!agent) return { error: json({ error: "Invalid agent key" }, 401) };
@@ -362,6 +362,243 @@ async function agentKnowledge(request, env) {
   const countRes = await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: now } });
 
   return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.data ?? null, counters_updated: countRes.ok, counters_status: countRes.status }, 201);
+}
+
+// --- Browser skill (direct reads + owner-run requests) ---------------------
+// Two paths, matching how Muse uses a browser:
+//   Direct: the Worker opens a public page itself through the Browser Run
+//     BROWSER binding (Quick Actions). No sign-in, no cookies, no
+//     interaction. Public pages only. Metered, so a hard account-wide cap
+//     of 480 browser-seconds per UTC day is enforced in
+//     executive.browser_usage_daily -- inside the Workers Free 10-minute
+//     daily allowance, so direct use can never incur a charge. (On a
+//     Workers Paid plan the same cap is ~4 hours/month, still inside the
+//     10 included hours.)
+//   Request: the agent files a browser task (executive.browser_tasks, kind
+//     'request') that the owner runs in a full browser -- signed-in
+//     sessions, clicking, typing, forms, downloads. The agent polls with
+//     browser_task_status; the owner completes it with
+//     complete_browser_task. A request that would change state (sign in,
+//     submit, pay, post, publish, delete) is flagged needs_owner_approval
+//     and the executor must get the owner's go-ahead before running it.
+const BROWSER_DAILY_SECONDS_CAP = 480;
+const BROWSER_MAX_MARKDOWN_CHARS = 12000;
+const BROWSER_QUICKACTION_TIMEOUT_MS = 15000;
+const BROWSER_PRECHECK_SECONDS = 30;
+const STATE_CHANGE_WORDS = ["sign in", "sign-in", "log in", "login", "submit", "pay", "purchase", "buy", "post", "publish", "delete", "upload", "checkout", "subscribe", "register", "create account", "send message", "comment"];
+
+function validBrowserUrl(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (!["http:", "https:"].includes(u.protocol)) return null;
+  const host = u.hostname.toLowerCase();
+  if (host === "localhost" || host === "0.0.0.0" || host === "::1" || host.endsWith(".localhost")) return null;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (m) {
+    const a = Number(m[1]), b = Number(m[2]);
+    if (a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) return null;
+  }
+  return u.href;
+}
+
+function browserNeedsApproval(goal, steps) {
+  const hay = ((goal || "") + " " + (Array.isArray(steps) ? steps.join(" ") : "")).toLowerCase();
+  return STATE_CHANGE_WORDS.some(w => hay.includes(w));
+}
+
+function browserCapable(agent, flag) {
+  const caps = agent && agent.capabilities && typeof agent.capabilities === "object" ? agent.capabilities : {};
+  return caps[flag] === true;
+}
+
+function todayDate() { return new Date().toISOString().slice(0, 10); }
+
+async function browserBudgetRead(env) {
+  const res = await serviceRest(env, { table: "browser_usage_daily", query: "usage_date=" + eq(todayDate()) + "&select=usage_date,browser_seconds,calls" });
+  if (!res.ok) return { ok: false, status: res.status };
+  const row = Array.isArray(res.data) ? res.data[0] : null;
+  return { ok: true, seconds: row ? row.browser_seconds || 0 : 0, calls: row ? row.calls || 0 : 0, exists: !!row };
+}
+
+// Read-then-write: two concurrent direct calls can both read the same total
+// before either writes. At this scale (one agent, sequential calls) that is
+// fine, and the cap keeps a 2-minute safety margin under the 10-minute
+// free allowance, so a small race can never push spend over the free tier.
+async function browserBudgetAdd(env, seconds) {
+  const read = await browserBudgetRead(env);
+  if (!read.ok) return false;
+  const now = todayDate();
+  if (read.exists) {
+    const res = await serviceRest(env, { table: "browser_usage_daily", method: "PATCH", query: "usage_date=" + eq(now), body: { browser_seconds: read.seconds + seconds, calls: read.calls + 1 } });
+    return res.ok;
+  }
+  const res = await serviceRest(env, { table: "browser_usage_daily", method: "POST", body: { usage_date: now, browser_seconds: seconds, calls: 1 } });
+  return res.ok;
+}
+
+async function insertBrowserTask(env, row) {
+  const res = await serviceRest(env, { table: "browser_tasks", method: "POST", body: row });
+  if (!res.ok || !Array.isArray(res.data) || !res.data[0]) return null;
+  return res.data[0];
+}
+
+async function updateBrowserTask(env, id, patch) {
+  const res = await serviceRest(env, { table: "browser_tasks", method: "PATCH", query: "id=" + eq(id), body: { ...patch, updated_at: new Date().toISOString() } });
+  return res.ok;
+}
+
+async function browserDirectPreamble(request, env) {
+  const auth = await authenticateAgent(request, env);
+  if (auth.error) return { error: auth.error };
+  const agent = auth.agent;
+  if (!browserCapable(agent, "browser_direct")) return { error: json({ error: "Agent does not have the browser_direct capability" }, 403) };
+  if (!env.BROWSER || typeof env.BROWSER.quickAction !== "function") return { error: json({ error: "Direct browser access is not configured on this Worker" }, 503) };
+  const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
+  if (parsed.error) return { error: parsed.error };
+  const p = parsed.value;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return { error: json({ error: "Payload must be a JSON object" }, 400) };
+  const url = validBrowserUrl(p.url);
+  if (!url) return { error: json({ error: "url must be a public http(s) URL" }, 400) };
+  const goal = typeof p.goal === "string" && p.goal.trim() ? p.goal.trim() : "Read " + url;
+  if (!isStr(goal, 2000)) return { error: json({ error: "goal is too long" }, 400) };
+  const budget = await browserBudgetRead(env);
+  if (!budget.ok) return { error: json({ error: "Browser budget unavailable" }, 502) };
+  if (budget.seconds + BROWSER_PRECHECK_SECONDS > BROWSER_DAILY_SECONDS_CAP) {
+    return { error: json({ error: "Daily direct-browser budget reached (" + budget.seconds + "s used of " + BROWSER_DAILY_SECONDS_CAP + "s). File a browser request instead, or wait until tomorrow.", daily_seconds_used: budget.seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP }, 429) };
+  }
+  return { agent, url, goal, budget };
+}
+
+// --- Direct browser read (POST /v1/agent/browser-read) ---------------------
+// Opens a public page in a real browser and returns it as Markdown. The
+// agent may claim a finding "source-checked" only for a page it actually
+// read this way (or through a completed browser request).
+async function browserRead(request, env) {
+  const pre = await browserDirectPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { agent, url, goal, budget } = pre;
+  const task = await insertBrowserTask(env, { agent_id: agent.id, kind: "direct", url, goal, status: "running" });
+  if (!task) return json({ error: "Could not record the browser task" }, 502);
+  const started = Date.now();
+  let markdown = null, qaError = null;
+  try {
+    const res = await env.BROWSER.quickAction("markdown", { url, gotoOptions: { timeout: BROWSER_QUICKACTION_TIMEOUT_MS } });
+    if (!res.ok) { qaError = "Browser Run returned status " + res.status; try { await res.body?.cancel(); } catch { /* body already gone */ } }
+    else markdown = await res.text();
+  } catch (e) { qaError = "Browser Run failed: " + (e && e.message ? e.message : "unknown error"); }
+  const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
+  await browserBudgetAdd(env, seconds);
+  const now = new Date().toISOString();
+  if (qaError || markdown == null) {
+    await updateBrowserTask(env, task.id, { status: "failed", error: qaError || "No content returned", browser_seconds: seconds, completed_at: now });
+    return json({ error: qaError || "No content returned", task_id: task.id, browser_seconds: seconds }, 502);
+  }
+  const truncated = markdown.length > BROWSER_MAX_MARKDOWN_CHARS;
+  const kept = truncated ? markdown.slice(0, BROWSER_MAX_MARKDOWN_CHARS) : markdown;
+  await updateBrowserTask(env, task.id, { status: "done", result_text: kept, result_summary: "Read " + url + " (" + markdown.length + " chars" + (truncated ? ", truncated to " + BROWSER_MAX_MARKDOWN_CHARS : "") + ")", browser_seconds: seconds, completed_at: now });
+  const after = await browserBudgetRead(env);
+  return json({ task_id: task.id, url, markdown: kept, chars: markdown.length, truncated, browser_seconds: seconds, daily_seconds_used: after.ok ? after.seconds : budget.seconds + seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP });
+}
+
+// --- Direct browser screenshot (POST /v1/agent/browser-screenshot) ---------
+// Captures a public page as a PNG and stores it in R2 under
+// browser-screenshots/<task-id>.png. The agent cannot see the image itself;
+// it is evidence for the owner. Counts against the same daily budget.
+async function browserScreenshot(request, env) {
+  const pre = await browserDirectPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { agent, url, goal, budget } = pre;
+  if (!env.RESEARCH_BUCKET) return json({ error: "Storage unavailable" }, 503);
+  const task = await insertBrowserTask(env, { agent_id: agent.id, kind: "direct", url, goal, status: "running" });
+  if (!task) return json({ error: "Could not record the browser task" }, 502);
+  const started = Date.now();
+  let png = null, qaError = null, contentType = "image/png";
+  try {
+    const res = await env.BROWSER.quickAction("screenshot", { url, viewport: { width: 1280, height: 720 }, gotoOptions: { timeout: BROWSER_QUICKACTION_TIMEOUT_MS } });
+    if (!res.ok) { qaError = "Browser Run returned status " + res.status; try { await res.body?.cancel(); } catch { /* body already gone */ } }
+    else { contentType = res.headers.get("content-type") || "image/png"; png = await res.arrayBuffer(); }
+  } catch (e) { qaError = "Browser Run failed: " + (e && e.message ? e.message : "unknown error"); }
+  const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
+  await browserBudgetAdd(env, seconds);
+  const now = new Date().toISOString();
+  if (qaError || !png) {
+    await updateBrowserTask(env, task.id, { status: "failed", error: qaError || "No image returned", browser_seconds: seconds, completed_at: now });
+    return json({ error: qaError || "No image returned", task_id: task.id, browser_seconds: seconds }, 502);
+  }
+  const key = "browser-screenshots/" + task.id + ".png";
+  await env.RESEARCH_BUCKET.put(key, png, { httpMetadata: { contentType } });
+  await updateBrowserTask(env, task.id, { status: "done", r2_key: key, result_summary: "Screenshot of " + url + " (" + png.byteLength + " bytes)", browser_seconds: seconds, completed_at: now });
+  const after = await browserBudgetRead(env);
+  return json({ task_id: task.id, url, r2_key: key, bytes: png.byteLength, browser_seconds: seconds, daily_seconds_used: after.ok ? after.seconds : budget.seconds + seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP });
+}
+
+// --- Browser request (POST /v1/agent/browser-request) ----------------------
+// Files a task for the owner to run in a full browser: signed-in sessions,
+// clicking, typing, forms, downloads -- everything direct reads cannot do.
+// The owner (or the owner's Muse) completes it; the agent polls
+// browser_task_status. State-changing requests are flagged
+// needs_owner_approval and must not run until the owner says so.
+async function browserRequest(request, env) {
+  const auth = await authenticateAgent(request, env);
+  if (auth.error) return auth.error;
+  const agent = auth.agent;
+  if (!browserCapable(agent, "browser_request")) return json({ error: "Agent does not have the browser_request capability" }, 403);
+  const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
+  if (parsed.error) return parsed.error;
+  const p = parsed.value;
+  const bad = (msg) => json({ error: msg }, 400);
+  if (!p || typeof p !== "object" || Array.isArray(p)) return bad("Payload must be a JSON object");
+  if (!isStr(p.goal, 2000) || !p.goal.trim()) return bad("goal is required");
+  const url = p.url != null ? validBrowserUrl(p.url) : null;
+  if (p.url != null && !url) return bad("url must be a public http(s) URL");
+  const steps = Array.isArray(p.steps) ? p.steps.filter(s => typeof s === "string").slice(0, 25) : [];
+  const needsApproval = browserNeedsApproval(p.goal, steps);
+  const task = await insertBrowserTask(env, { agent_id: agent.id, kind: "request", url, goal: p.goal.trim(), steps, status: "pending", needs_owner_approval: needsApproval });
+  if (!task) return json({ error: "Could not file the browser request" }, 502);
+  return json({ task_id: task.id, status: "pending", needs_owner_approval: needsApproval, note: needsApproval ? "This request changes state (sign-in, submit, pay, post, publish or delete). The owner must approve it before it runs." : "The owner will run this in a full browser and post the result. Poll browser_task_status for the outcome." }, 201);
+}
+
+// --- Browser task status (POST /v1/agent/browser-task-status) --------------
+// An agent may read only its own tasks.
+async function browserTaskStatus(request, env) {
+  const auth = await authenticateAgent(request, env);
+  if (auth.error) return auth.error;
+  const agent = auth.agent;
+  const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
+  if (parsed.error) return parsed.error;
+  const p = parsed.value;
+  if (!p || typeof p !== "object" || !isStr(p.task_id, 100) || !p.task_id.trim()) return json({ error: "task_id is required" }, 400);
+  const res = await serviceRest(env, { table: "browser_tasks", query: "id=" + eq(p.task_id.trim()) + "&agent_id=" + eq(agent.id) + "&select=id,kind,url,goal,status,result_text,result_summary,error,r2_key,needs_owner_approval,created_at,completed_at" });
+  if (!res.ok) return json({ error: "Could not read the browser task" }, 502);
+  const task = Array.isArray(res.data) ? res.data[0] : null;
+  if (!task) return json({ error: "Browser task not found" }, 404);
+  return json({ task });
+}
+
+// --- Complete a requested browser task (POST /v1/browser-tasks/complete) ---
+// Owner-only. Only kind='request' tasks can be completed this way; direct
+// tasks are completed by the Worker itself.
+async function completeBrowserTask(request, env, token) {
+  const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
+  if (parsed.error) return parsed.error;
+  const p = parsed.value;
+  const bad = (msg) => json({ error: msg }, 400);
+  if (!p || typeof p !== "object" || Array.isArray(p)) return bad("Payload must be a JSON object");
+  if (!isStr(p.task_id, 100) || !p.task_id.trim()) return bad("task_id is required");
+  if (p.status !== "done" && p.status !== "failed") return bad("status must be done or failed");
+  if (p.result_text != null && !isStr(p.result_text, 20000)) return bad("result_text is too long");
+  if (p.result_summary != null && !isStr(p.result_summary, 2000)) return bad("result_summary is too long");
+  if (p.error != null && !isStr(p.error, 2000)) return bad("error is too long");
+  const found = await serviceRest(env, { table: "browser_tasks", query: "id=" + eq(p.task_id.trim()) + "&select=id,kind,status" });
+  if (!found.ok) return json({ error: "Could not read the browser task" }, 502);
+  const task = Array.isArray(found.data) ? found.data[0] : null;
+  if (!task) return json({ error: "Browser task not found" }, 404);
+  if (task.kind !== "request") return bad("Only requested browser tasks can be completed this way");
+  if (["done", "failed", "cancelled"].includes(task.status)) return bad("Browser task is already " + task.status);
+  const now = new Date().toISOString();
+  const ok = await updateBrowserTask(env, task.id, { status: p.status, result_text: p.result_text ?? null, result_summary: p.result_summary ?? null, error: p.error ?? null, completed_at: now });
+  if (!ok) return json({ error: "Could not complete the browser task" }, 502);
+  return json({ task_id: task.id, status: p.status });
 }
 
 // --- Verifier (mirrors verifier.server.js) --------------------------------
@@ -596,6 +833,11 @@ const MCP_TOOLS = [
   { name: "judge_submission", auth: "owner", description: "Judge a submission against its category criteria (POST /v1/judge). Never changes a criterion definition.", inputSchema: { type: "object", properties: { submission_id: { type: "string" } }, required: ["submission_id"] } },
   { name: "list_knowledge", auth: "owner", description: "List knowledge entries, newest first.", inputSchema: { type: "object", properties: { department: { type: "string" }, topic: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
   { name: "list_documents", auth: "owner", description: "List the owner's stored R2 documents.", inputSchema: { type: "object", properties: { prefix: { type: "string" } } } },
+  { name: "browser_read", auth: "agent", description: "Open a public page in a real browser and read it as Markdown (direct Browser Run read). Public pages only: no sign-in, no cookies, no interaction. Counts against the shared 8-minute daily direct-browser budget.", inputSchema: { type: "object", properties: { url: { type: "string" }, goal: { type: "string" } }, required: ["url"] } },
+  { name: "browser_screenshot", auth: "agent", description: "Capture a screenshot of a public page in a real browser and store it in R2 (direct Browser Run). Public pages only. Returns the R2 key. Counts against the shared 8-minute daily direct-browser budget.", inputSchema: { type: "object", properties: { url: { type: "string" }, goal: { type: "string" } }, required: ["url"] } },
+  { name: "request_browser", auth: "agent", description: "Ask the owner to run a browser task in a full browser: signed-in sessions, clicking, typing, forms, downloads. State-changing work (sign in, submit, pay, post, publish, delete) is flagged for owner approval first. Poll browser_task_status for the result.", inputSchema: { type: "object", properties: { url: { type: "string" }, goal: { type: "string" }, steps: { type: "array", items: { type: "string" } } }, required: ["goal"] } },
+  { name: "browser_task_status", auth: "agent", description: "Check the status and result of one of your browser tasks (direct or requested).", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"] } },
+  { name: "complete_browser_task", auth: "owner", description: "Complete a requested browser task with its result (POST /v1/browser-tasks/complete). Only requested tasks can be completed this way.", inputSchema: { type: "object", properties: { task_id: { type: "string" }, status: { type: "string", enum: ["done", "failed"] }, result_text: { type: "string" }, result_summary: { type: "string" }, error: { type: "string" } }, required: ["task_id", "status"] } },
 ];
 
 const mcpJson = (body, status = 200) => json(body, status);
@@ -659,7 +901,7 @@ async function handleMcp(request, env) {
   if (body.method === "initialize") {
     const requested = body.params?.protocolVersion;
     const protocolVersion = typeof requested === "string" && requested ? requested : MCP_PROTOCOL_VERSION;
-    return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents." } });
+    return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents. Browser tools: agent keys read public pages directly (browser_read, browser_screenshot) within a shared daily budget, request full-browser work (request_browser) and poll it (browser_task_status); the owner completes requests (complete_browser_task)." } });
   }
   if (body.method === "ping") return mcpJson({ jsonrpc: "2.0", id, result: {} });
   if (body.method === "tools/list" || body.method === "tools/call") {
@@ -684,6 +926,11 @@ async function handleMcp(request, env) {
     else if (params.name === "judge_submission") response = await judgeSubmission(mcpInnerRequest(request, args), env, auth.token);
     else if (params.name === "list_knowledge") response = await mcpListKnowledge(env, auth.token, args);
     else if (params.name === "list_documents") response = await mcpListDocuments(env, auth.id, args);
+    else if (params.name === "browser_read") response = await browserRead(mcpInnerRequest(request, args), env);
+    else if (params.name === "browser_screenshot") response = await browserScreenshot(mcpInnerRequest(request, args), env);
+    else if (params.name === "request_browser") response = await browserRequest(mcpInnerRequest(request, args), env);
+    else if (params.name === "browser_task_status") response = await browserTaskStatus(mcpInnerRequest(request, args), env);
+    else if (params.name === "complete_browser_task") response = await completeBrowserTask(mcpInnerRequest(request, args), env, auth.token);
     const result = await mcpCallResult(response);
     return mcpJson({ jsonrpc: "2.0", id, result });
   }
@@ -702,6 +949,28 @@ async function handle(request, env) {
     if (url.pathname === "/v1/agent/knowledge") {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);
       return agentKnowledge(request, env);
+    }
+    if (url.pathname === "/v1/agent/browser-read") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return browserRead(request, env);
+    }
+    if (url.pathname === "/v1/agent/browser-screenshot") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return browserScreenshot(request, env);
+    }
+    if (url.pathname === "/v1/agent/browser-request") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return browserRequest(request, env);
+    }
+    if (url.pathname === "/v1/agent/browser-task-status") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return browserTaskStatus(request, env);
+    }
+    if (url.pathname === "/v1/browser-tasks/complete") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      const user = await authenticate(request, env);
+      if (user.error) return user.error;
+      return completeBrowserTask(request, env, user.token);
     }
     if (url.pathname === "/mcp") {
       return handleMcp(request, env);
