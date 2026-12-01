@@ -361,7 +361,7 @@ async function agentKnowledge(request, env) {
   const count = (agent.submission_count ?? 0) + 1;
   const countRes = await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: now } });
 
-  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, counters_updated: countRes.ok }, 201);
+  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, audit_status: auditRes.status, counters_updated: countRes.ok, counters_status: countRes.status }, 201);
 }
 
 // --- Verifier (mirrors verifier.server.js) --------------------------------
