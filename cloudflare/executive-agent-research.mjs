@@ -78,7 +78,7 @@ async function authenticate(request, env) {
 // keep the features working and label their output "heuristic-fallback".
 // ---------------------------------------------------------------------------
 const SERVICE_KEY_ENV = "SUPABASE_SERVICE_ROLE_KEY";
-const DEFAULT_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const DEFAULT_AI_MODEL = "@cf/meta/llama-3.1-8b-fast-v2";
 const MAX_AGENT_PAYLOAD_BYTES = 64 * 1024;
 const MAX_AGENT_SOURCES = 25;
 const ENTRY_DOMAINS = new Set(["technology", "industry", "policy", "other"]);
@@ -571,7 +571,7 @@ async function agentChat(request, env, token) {
   let result;
   try {
     result = await env.AI.run(model, { messages: [{ role: "system", content: agent.system_prompt }, ...history], temperature: Number(agent.temperature ?? 0.7), max_tokens: Number(agent.max_tokens ?? 4096) });
-  } catch { return json({ error: "The AI service could not be reached" }, 502); }
+  } catch (e) { return json({ error: "The AI service could not be reached", detail: String(e?.message || e) }, 502); }
   const reply = typeof result === "string" ? result : result?.response;
   if (typeof reply !== "string") return json({ error: "The AI service returned no reply" }, 502);
   return json({ reply, model, agent: agent.name });
@@ -690,32 +690,6 @@ async function handleMcp(request, env) {
   return mcpError(id, -32601, "Method not found: " + body.method);
 }
 
-// --- Temporary AI diagnostic (POST /v1/debug-ai) ---------------------------
-// TEMPORARY: agent-key only. The console chat returns 502 "The AI service
-// could not be reached" while the same model runs fine via the account-level
-// Workers AI REST API, so this exposes the thrown error from env.AI.run
-// directly. Bisect by varying model / max_tokens. REMOVE before calling the
-// chat fix done.
-async function debugAi(request, env) {
-  const auth = await authenticateAgent(request, env);
-  if (auth.error) return auth.error;
-  if (!env.AI || typeof env.AI.run !== "function") return json({ ok: false, error: "AI binding absent" }, 503);
-  const parsed = await readJson(request, 8192);
-  if (parsed.error) return parsed.error;
-  const p = parsed.value ?? {};
-  const model = typeof p.model === "string" && p.model ? p.model : DEFAULT_AI_MODEL;
-  const messages = Array.isArray(p.messages) && p.messages.length ? p.messages : [{ role: "user", content: "Say hi in one word." }];
-  const temperature = typeof p.temperature === "number" ? p.temperature : 0.7;
-  const maxTokens = typeof p.max_tokens === "number" ? p.max_tokens : 4096;
-  try {
-    const result = await env.AI.run(model, { messages, temperature, max_tokens: maxTokens });
-    const reply = typeof result === "string" ? result : result?.response;
-    return json({ ok: true, model, max_tokens: maxTokens, reply: typeof reply === "string" ? reply : null });
-  } catch (e) {
-    return json({ ok: false, model, max_tokens: maxTokens, error: String(e?.message || e), name: e?.name || null }, 502);
-  }
-}
-
 async function handle(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
@@ -732,10 +706,7 @@ async function handle(request, env) {
     if (url.pathname === "/mcp") {
       return handleMcp(request, env);
     }
-    if (url.pathname === "/v1/debug-ai") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
-      return debugAi(request, env);
-    }
+
     if (["/v1/verify", "/v1/judge", "/v1/chat"].includes(url.pathname)) {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);
       const user = await authenticate(request, env);
