@@ -5,6 +5,18 @@
 -- part of the activation runbook in
 -- executiveagent/docs/AGENT_KNOWLEDGE_ENTRY.md.
 --
+-- Reconciliation note (2026-12-01, from the file's own repo evidence
+-- only): the agent row itself was verified live on 2026-11-30 — the
+-- 20261130_set_michelle_rogers_agent_parameters.sql header records
+-- that the row existed live, "registered by
+-- 20261128_register_michelle_rogers_agent.sql", before that migration
+-- set its chat parameters. That verifies the ROW exists; it does not
+-- prove THIS FILE was applied live as a whole (in particular the
+-- partial unique index on public.executive_research(source_url) is
+-- not separately evidenced), so this file stays source-only in the
+-- manifest until the file as a whole is verified live. Do not change
+-- this status claim without that evidence.
+--
 -- Two changes:
 --   1. A partial unique index on public.executive_research(source_url),
 --      mirroring the recording contract's sources_url_key precedent, so

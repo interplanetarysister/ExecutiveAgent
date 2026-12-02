@@ -9,7 +9,7 @@ import canonicalWorker from "../cloudflare/executive-agent-research.mjs";
 import nestedWorker from "../executiveagent/src/research-worker.mjs";
 
 const SUPABASE_URL = "https://bimmfmydbmooarobilsq.supabase.co";
-const DEFAULT_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const DEFAULT_MODEL = "@cf/meta/llama-3.1-8b-fast-v2";
 
 const USERS = {
   "owner-token":      { id: "user-owner",      email: "owner@example.com", email_confirmed_at: "2026-01-01T00:00:00Z" },
@@ -37,7 +37,7 @@ function seedDb() {
   return {
     agents: [
       { id: "agent-scout", name: "Scout", status: "active", submission_count: 2, api_key_hash: AGENT_HASH,
-        system_prompt: "You are Scout, a research agent.", model: "@cf/meta/llama-3.1-8b-instruct",
+        system_prompt: "You are Scout, a research agent.", model: "@cf/meta/llama-3.1-8b-fast-v2",
         temperature: 0.7, max_tokens: 512, max_messages: 4, is_active: true },
       { id: "agent-gemini", name: "Gemini-named", status: "active", submission_count: 0, api_key_hash: null,
         system_prompt: "You are a helper.", model: "google/gemini-3-pro-preview",
@@ -364,7 +364,7 @@ function suite(name, worker) {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.reply, "Hello from Scout.");
-    assert.equal(body.model, "@cf/meta/llama-3.1-8b-instruct");
+    assert.equal(body.model, DEFAULT_MODEL);
     assert.equal(ai.calls.length, 1);
     const sent = ai.calls[0].inputs;
     assert.equal(sent.temperature, 0.7);

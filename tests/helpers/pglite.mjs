@@ -42,6 +42,12 @@ export const MIGRATION_MANIFEST = [
   "supabase/migrations/20261127_veritas_agents_registry.sql",
   "supabase/migrations/20261127_veritas_nexus_domain.sql",
   "supabase/migrations/20261128_register_michelle_rogers_agent.sql",
+  "supabase/migrations/20261130_set_michelle_rogers_agent_parameters.sql",
+  "supabase/migrations/20261130_grant_audit_log_sequence.sql",
+  "supabase/migrations/20261130_set_michelle_rogers_agent_model_fast_v2.sql",
+  "supabase/migrations/20261201_browser_skill.sql",
+  "supabase/migrations/20261201_browser_skill_grants.sql",
+  "supabase/migrations/20261201_register_executive_agent_skills.sql",
 ];
 
 /** A fresh in-memory Postgres with the Supabase-shaped auth schema. */
