@@ -210,13 +210,43 @@ which applies exactly this manifest.
   (step 13, for the registry columns and category check). Before
   applying live, run the duplicate-`source_url` pre-check in the file
   header: pre-existing duplicates would make the unique index fail.
-- **Header status:** Source-only; NOT applied to the live project.
+- **Header status:** Source-only; NOT applied to the live project. Reconciliation (2026-12-01, repo evidence only): the agent row itself was verified live 2026-11-30 — the step-16 file's header records the row existed live, "registered by 20261128_register_michelle_rogers_agent.sql", before step 16 set its chat parameters. That verifies the row; it does not prove this file was applied live as a whole (its partial unique index on `public.executive_research(source_url)` is not separately evidenced), so the file stays source-only until the file as a whole is verified live.
 
 ### 16. `supabase/migrations/20261130_set_michelle_rogers_agent_parameters.sql`
 
-- **Purpose:** Sets the chat Parameters for the "Michelle Rogers — Executive Agent" registry row in `executive.agents`: a `system_prompt` grounded in the repo's standing briefs, `model` corrected to the Worker's actual Workers AI model (`@cf/meta/llama-3.1-8b-instruct`), and `temperature` 0.7, `max_tokens` 4096, `max_messages` 20, `sort_order` 0, `requires_user_context` false, `is_active` true set explicitly (previously silent defaults); `tools` stays `[]` (chat performs no tool execution). `api_key_hash` / `api_key_hint` are untouched and stay NULL until activation.
+- **Purpose:** Sets the chat Parameters for the "Michelle Rogers — Executive Agent" registry row in `executive.agents`: a `system_prompt` grounded in the repo's standing briefs, `model` corrected to the Worker's actual Workers AI model at the time (`@cf/meta/llama-3.1-8b-instruct` — superseded 2026-11-30 by step 18, which moved the row to `@cf/meta/llama-3.1-8b-fast-v2`, the Worker's current default), and `temperature` 0.7, `max_tokens` 4096, `max_messages` 20, `sort_order` 0, `requires_user_context` false, `is_active` true set explicitly (previously silent defaults); `tools` stays `[]` (chat performs no tool execution). `api_key_hash` / `api_key_hint` are untouched and stay NULL until activation.
 - **Prerequisites:** Requires the Veritas agents registry columns (step 13) and the registration row (step 15).
 - **Header status:** Applied live 2026-11-30 to project `bimmfmydbmooarobilsq` and verified by re-reading the row; audit row `set_agent_parameters` recorded.
+
+### 17. `supabase/migrations/20261130_grant_audit_log_sequence.sql`
+
+- **Purpose:** Grants `USAGE, SELECT` on the `executive.audit_log_id_seq` sequence to `service_role`. Root cause found live 2026-11-30: knowledge filings via `POST /v1/agent/knowledge` wrote their knowledge, research, and counter rows, but the Worker's `audit_log` insert failed with PostgREST 403 "permission denied for sequence audit_log_id_seq" — the service role held INSERT on every `audit_log` column and the service RLS policy allowed it, but held no privilege on the sequence behind the `id` default. A filing made after this grant must report `audit_stored: true` in its 201 response.
+- **Prerequisites:** Requires the core schema (step 1, for `executive.audit_log` and its `id` sequence).
+- **Header status:** Applied live 2026-11-30 to project `bimmfmydbmooarobilsq` and verified with `has_sequence_privilege('service_role', 'executive.audit_log_id_seq', 'USAGE')` / `('SELECT')` = true.
+
+### 18. `supabase/migrations/20261130_set_michelle_rogers_agent_model_fast_v2.sql`
+
+- **Purpose:** Moves the "Michelle Rogers — Executive Agent" registry row's `model` to `@cf/meta/llama-3.1-8b-fast-v2`, the Worker's current default. Root cause found live 2026-11-30: console agent chat returned 502 on every message because `env.AI.run` threw `AiError 5028` — `@cf/meta/llama-3.1-8b-instruct` resolves to a deprecated variant; the account-level Workers AI REST API silently routes the same id to the fast-v2 model. Step 16 had set the row to the deprecated name; this migration corrects it. The old model name must not be reintroduced: `workersAiModel()` passes any `@cf/` value through unchanged.
+- **Prerequisites:** Requires the Veritas agents registry columns (step 13) and the registration row (step 15).
+- **Header status:** Applied live 2026-11-30 to project `bimmfmydbmooarobilsq`.
+
+### 19. `supabase/migrations/20261201_browser_skill.sql`
+
+- **Purpose:** Creates the browser-skill tables: `executive.browser_tasks` (one row per direct read/screenshot and per requested task, so every browser action is auditable by agent, URL, goal, and result) and `executive.browser_usage_daily` (one row per UTC date, the account-wide direct-browser spend the Worker checks before every direct call; hard cap 480 browser-seconds per day, inside the Workers Free 10-minute daily allowance, so direct use can never incur a charge). Backs the MCP tools `browser_read`, `browser_screenshot`, `request_browser`, `browser_task_status`, `complete_browser_task` and the REST routes `/v1/agent/browser-read`, `/v1/agent/browser-screenshot`, `/v1/agent/browser-request`, `/v1/agent/browser-task-status`, `/v1/browser-tasks/complete`.
+- **Prerequisites:** Requires the core schema (step 1, for `executive.agents`, which `browser_tasks.agent_id` references).
+- **Header status:** Applied live 2026-12-01 via the Supabase helper and verified with a live `browser_read` / `browser_screenshot` / `request_browser` round trip.
+
+### 20. `supabase/migrations/20261201_browser_skill_grants.sql`
+
+- **Purpose:** Grants `select, insert, update, delete` on `executive.browser_tasks` and `executive.browser_usage_daily` to `service_role`. Found live 2026-12-01: the Worker's `browser_read` returned "Browser budget unavailable" because the service role held no privilege on the new tables (new Supabase tables get grants only for `postgres`). Only `service_role` gets access: the console does not read these tables in v1, and the owner completes tasks through the Worker (service key), not through a member JWT.
+- **Prerequisites:** Requires step 19 (the tables it grants on).
+- **Header status:** Applied live 2026-12-01 and verified with a live `browser_read`.
+
+### 21. `supabase/migrations/20261201_register_executive_agent_skills.sql`
+
+- **Purpose:** Registers the five Executive Agent knowledge skills — `business-law`, `economics`, `investing`, `psychology`, `social-engineering` — in `public.executive_skills` (one row each: slug, title, version, description, repo path as `storage_key`, filing department and capability flag in `config`, `enabled` true) and merges their capability flags (`business_law`, `economics`, `investing`, `psychology`, `social_engineering`) into the "Michelle Rogers — Executive Agent" row's `capabilities` jsonb, preserving the existing `knowledge_entry` / `research_submission` flags. The flags are registry records, not server-enforced gates: the Worker does not check them and no route depends on them; the discipline lives in each `executiveagent/skills/<name>/SKILL.md`. No key material is touched. The browser skill is deliberately NOT registered here — its tools and flags are Worker-enforced and predate this registry.
+- **Prerequisites:** Requires the foundation migration (step 2, for `public.executive_skills`) and the registration row (step 15). The migration fails rather than silently flagging nobody if the agent row is absent.
+- **Header status:** Source-only; NOT applied to the live project. Apply only with the owner's explicit go-ahead. The `SKILL.md` files are loadable from the repository regardless.
 
 
 ## DO NOT APPLY
@@ -240,10 +270,8 @@ which applies exactly this manifest.
   database, conditioned on Supabase verified email identity and an
   owner-only allowlist. Do not put owner addresses or API secrets in this
   public repository.
-- **Live-applied status is UNKNOWN beyond the files' own headers.** Several
-  files carry "Applied 2026-11-26" headers (noted per file above); nothing
-  in this repository independently verifies the current live state of
-  project `bimmfmydbmooarobilsq` beyond those headers.
+- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–14, 16, 17, 18, 19, and 20 are recorded applied live; step 4 is source-only by design — a no-op wherever the reconcile migration has already run — and step 15's file as a whole is source-only although its agent row was verified live 2026-11-30, per that step's note. Step 21 is source-only; NOT applied live. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
+- **Known manifest drift (2026-12-01):** `supabase/migrations/20261127_executive_opportunities_next_action.sql` exists on disk but is in no manifest — neither this file, `supabase/rebuild.sh`, nor `tests/helpers/pglite.mjs` lists it — and its header does not state a live-applied status. It was not added here because its live status could not be verified from the repo; reconcile it separately before relying on the manifest as a complete rebuild order.
 - **Both migration directories are canonical and preserved.** New
   migrations go in the root `supabase/migrations/` directory.
 - **Never edit an applied migration.** If the schema needs to change, add

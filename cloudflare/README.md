@@ -56,9 +56,14 @@ account:**
 
 No deployment without the owner's explicit authorization.
 
-## Phase 2 routes (source-only until deployed)
+## Phase 2 routes (live)
 
-The Worker also serves the Veritas Nexus feature routes:
+The Worker serves the Veritas Nexus feature routes, live since the
+Phase 2 deployment (the earlier "source-only until deployed" heading
+was stale: the routes are deployed and the Dec 1 browser-skill routes
+were verified live 2026-12-01 with a `browser_read` /
+`browser_screenshot` / `request_browser` round trip — see
+`supabase/MIGRATIONS.md` steps 19–20):
 
 | Method + path | Auth | Purpose |
 |---|---|---|
@@ -67,6 +72,11 @@ The Worker also serves the Veritas Nexus feature routes:
 | `POST /v1/verify` | Member JWT (owner/admin, same gate as documents) | Verifier: scores an entry's sources (source_quality, corroboration, recency, claim_support), writes a `verifications` row, updates the entry's trust score/status and per-source `check_status`. Runs under the member's own JWT, so RLS applies |
 | `POST /v1/judge` | Member JWT (owner/admin) | Judge: scores a submission against its category's criteria into a draft `judgments` row. A proposed criterion change files a `criteria_change_requests` row — the judge never edits a criterion |
 | `POST /v1/chat` | Member JWT (owner/admin) | Chat proxy: a member chats with a chat-configured registry agent; the Worker calls Workers AI with the agent's system prompt, model, temperature, max_tokens, and max_messages history cap |
+| `POST /v1/agent/browser-read` | Agent bearer key (same ladder as `/v1/agent/research`) + `browser_direct` capability | Direct browser read: the Worker opens a public page through the Browser Run `BROWSER` binding and returns it as Markdown. Public pages only, no sign-in. Counts against the shared 480-browser-seconds-per-UTC-day budget; 429 when spent |
+| `POST /v1/agent/browser-screenshot` | Agent bearer key + `browser_direct` capability | Direct browser screenshot: captures a public page as a PNG, stored in R2 under `browser-screenshots/<task-id>.png`. Same daily budget as `browser-read` |
+| `POST /v1/agent/browser-request` | Agent bearer key + `browser_request` capability | File a browser task for the owner to run in a full browser (signed-in sessions, clicking, typing, forms, downloads). State-changing work is flagged `needs_owner_approval` and must not run until the owner says so |
+| `POST /v1/agent/browser-task-status` | Agent bearer key (own tasks only) | Poll one browser task: `pending`, `running`, `done` (with `result_text` / `result_summary`), `failed` (with `error`) |
+| `POST /v1/browser-tasks/complete` | Member JWT (owner/admin) | Complete a requested browser task with its result. Only `kind: "request"` tasks; direct tasks are completed by the Worker itself |
 
 Verifier and judge use the Workers AI binding when present and fall back
 to deterministic heuristics (recorded as model `heuristic-fallback`)
@@ -84,6 +94,8 @@ this repo, never in chat.
 | `AI` | Workers AI binding | Declared in `executiveagent/wrangler.jsonc` (`"ai": {"binding": "AI"}`). Free allocation; features degrade to heuristics when unavailable |
 | `SUPABASE_PUBLISHABLE_KEY` | Worker secret/var | Already required by the document API; also used as the apikey for member-JWT REST calls |
 | `EXECUTIVE_OWNER_EMAILS` | Worker secret/var | Already required; gates the member-JWT routes |
+| `BROWSER` | Browser Run binding | Declared in `executiveagent/wrangler.jsonc` (`"browser": {"binding": "BROWSER"}`). Powers the direct browser routes; without it they return 503. Free-tier metered; the Worker caps direct use at 480 browser-seconds per UTC day |
+| `RESEARCH_BUCKET` | R2 binding | Declared in `executiveagent/wrangler.jsonc` (bucket `researched-knowledge`). Stores documents and browser screenshots |
 
 The Phase 1 migrations (`supabase/migrations/20261127_veritas_agents_registry.sql`
 and `20261127_veritas_nexus_domain.sql`) must be applied to the live

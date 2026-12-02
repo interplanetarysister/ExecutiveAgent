@@ -95,3 +95,36 @@ correctly.
 
 Cannot currently: store or retrieve a private document through the Worker, because of the authentication
 defect in section 3. No scheduled or background execution exists yet, so nothing runs unattended.
+
+## 6a. Update 2026-12-01 — what the repair changed (evidence only)
+
+The section 3 defect was repaired 2026-11-26
+(`executiveagent/docs/WORKER_AUTH_REPAIR_20261126.md`). Root cause
+confirmed: the Worker called Supabase with `fetch(..., { redirect:
+"error" })`, which Cloudflare Workers rejects — the exception fired on
+the first outbound user lookup, before any token was evaluated, so
+every authenticated request returned 503. The repair changed both
+Supabase outbound fetches to `redirect: "manual"`, trimmed the API-key
+header and URL inputs, and redeployed the patched Worker to the
+Executive account. Live checks after the repair: `GET /health` 200;
+`GET /v1/documents` without a token 401; with a deliberately invalid
+bearer 401 (previously 503); `OPTIONS` from GitHub Pages 204 with the
+correct allow-origin and methods; `OPTIONS` from another origin 403.
+
+The "Cannot currently" line above is therefore no longer the whole
+story — the 503-before-auth defect is fixed — but the repair document
+itself lists what is still **not yet verified**, and this record does
+not claim it:
+
+- A real confirmed owner-session token reaching the membership query
+  and authorizing a document operation.
+- **Actual authenticated browser upload/list/download/delete
+  end-to-end** — still unevidenced in this repo. Do not describe the
+  authenticated document round trip as working until it has been run
+  and recorded.
+- Complete release readiness for unattended executive operations.
+
+Separately, the deadline-monitor Worker's first live cron execution is
+still unverified since 2026-11-26: no cron run is evidenced anywhere
+in this repo, and the deadline-monitor Worker was not touched by this
+repair. Do not claim it has run.

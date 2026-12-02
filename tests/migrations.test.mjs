@@ -280,3 +280,76 @@ test("veritas RLS behavior: member, board, outsider, anonymous", { skip }, async
   assert.equal(rows.length, 1);
   assert.equal(rows[0].recommendation, "shortlist");
 });
+
+test(
+  "browser tables, skill registry, and agent flags land via the later migrations",
+  { skip },
+  async (t) => {
+    const db = await rehearsedDb();
+    t.after(() => db.close());
+    await actAs(db, "postgres");
+
+    // Steps 19-20: the browser-skill tables exist.
+    let { rows } = await db.query(
+      `select table_name from information_schema.tables
+        where table_schema = 'executive'
+          and table_name in ('browser_tasks', 'browser_usage_daily')`,
+    );
+    assert.deepEqual(
+      rows.map((r) => r.table_name).sort(),
+      ["browser_tasks", "browser_usage_daily"],
+    );
+
+    // Step 21: the five knowledge skills are registered, enabled, and
+    // point at their SKILL.md files.
+    ({ rows } = await db.query(
+      `select slug, enabled, storage_key, config->>'department' as department,
+              config->>'capability_flag' as flag
+         from public.executive_skills order by slug`,
+    ));
+    assert.deepEqual(
+      rows.map((r) => [r.slug, r.enabled, r.department, r.flag]),
+      [
+        ["business-law", true, "law", "business_law"],
+        ["economics", true, "finance", "economics"],
+        ["investing", true, "finance", "investing"],
+        ["psychology", true, "psychology", "psychology"],
+        ["social-engineering", true, "communications", "social_engineering"],
+      ],
+    );
+    for (const row of rows) {
+      assert.equal(
+        row.storage_key,
+        `executiveagent/skills/${row.slug}/SKILL.md`,
+        `${row.slug}: storage_key is its repo path`,
+      );
+    }
+
+    // Step 21 also merges the five flags into the agent row without
+    // dropping the filing flags from step 15, and step 16's chat
+    // parameters are set. (Step 18's model correction is NOT asserted
+    // here: it targets the live row by its UUID, so on a fresh rebuild
+    // — where step 15 generates a new id — it matches nothing. That
+    // id-targeting is a pre-existing limitation of the applied step-18
+    // migration, which must never be edited; the Worker's own default
+    // is covered by tests/phase2.test.mjs instead.)
+    ({ rows } = await db.query(
+      `select capabilities, temperature, max_tokens, is_active
+         from executive.agents
+        where name = 'Michelle Rogers — Executive Agent'`,
+    ));
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].capabilities, {
+      knowledge_entry: true,
+      research_submission: true,
+      business_law: true,
+      economics: true,
+      investing: true,
+      psychology: true,
+      social_engineering: true,
+    });
+    assert.equal(Number(rows[0].temperature), 0.7);
+    assert.equal(rows[0].max_tokens, 4096);
+    assert.equal(rows[0].is_active, true);
+  },
+);
