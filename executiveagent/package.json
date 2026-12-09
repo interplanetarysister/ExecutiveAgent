@@ -4,7 +4,7 @@
   "private": true,
   "description": "Standalone AI business‑development executive agent.",
   "scripts": {
-    "test": "node tests/run.js",
+    "test": "npm --prefix .. test",
     "extract-manual": "python scripts/extract_manual.py"
   },
   "dependencies": {
