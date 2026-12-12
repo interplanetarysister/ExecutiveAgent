@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent memory deck — Michelle Rogers Executive</title>
+<style>
+  :root{--bg:#0b0e13;--panel:rgba(20,25,34,.72);--panel2:#0f141c;--line:#232b38;--text:#e6ecf5;--dim:#8b98ac;--accent:#5b9dff;--bad:#ff8b8b}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(900px 500px at 80% -10%,#16283f 0,var(--bg) 55%);color:var(--text)}
+  header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line)}
+  header a{color:var(--accent);font-size:13px;text-decoration:none}
+  h1{font-size:15px;margin:0} h1 span{color:var(--dim);font-weight:400}
+  main{padding:18px;max-width:940px;margin:0 auto;display:grid;gap:14px}
+  .eyebrow{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+  .hero h2{font-size:34px;line-height:1.1;margin:6px 0}
+  .hero h2 em{font-style:normal;color:var(--accent)}
+  .lede{color:var(--dim);max-width:60ch;margin:0}
+  .stat{display:flex;align-items:baseline;gap:14px;margin-top:14px}
+  .stat b{font-size:44px;line-height:1}
+  .stat small{color:var(--dim)}
+  details.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px;backdrop-filter:blur(10px)}
+  details.card>summary{cursor:pointer;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+  details.card[open]>summary{margin-bottom:12px}
+  form{display:grid;gap:10px}
+  label{display:grid;gap:4px;font-size:13px;color:var(--dim)}
+  input,select,textarea,button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:8px 10px}
+  input:focus,textarea:focus,select:focus,button:focus-visible{outline:1px solid var(--accent);border-color:var(--accent)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media(max-width:560px){.grid2{grid-template-columns:1fr}.hero h2{font-size:27px}}
+  button{cursor:pointer;background:#1b2431}
+  button.primary{background:var(--accent);color:#04101f;border-color:transparent;font-weight:600}
+  button.ghost{background:none;color:var(--dim)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .note{font-size:13px;color:var(--dim);min-height:1.2em}
+  .filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .filters button{font-size:13px;padding:5px 11px;border-radius:999px}
+  .filters button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+  #search{width:100%;margin-bottom:10px}
+  .entry{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+  .entry h3{margin:0 0 2px;font-size:15px}
+  .entry p{margin:0;color:var(--dim)}
+  .meta{font-size:12px;color:var(--dim);margin-top:4px}
+  .empty{color:var(--dim);padding:8px 0}
+  footer{max-width:940px;margin:0 auto;padding:0 18px 22px;color:var(--dim);font-size:13px}
+  #deck{position:fixed;inset:0;background:var(--bg);z-index:20;display:none;flex-direction:column}
+  #deck.open{display:flex}
+  #slide{flex:1;display:grid;place-content:center;text-align:center;padding:28px;gap:10px}
+  #slide h2{font-size:38px;margin:0;line-height:1.15}
+  #slide p{color:var(--dim);max-width:62ch;margin:0 auto}
+  #deckbar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 18px;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Michelle Rogers <span>Executive</span></h1>
+  <a href="index.html">← Executive home</a>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="eyebrow">Agent memory · kept in this browser</div>
+    <h2>Store a fact, <em>build the deck</em></h2>
+    <p class="lede">Every entry an agent should remember lives in one place: searchable, filterable, and turned into a presentation when there are enough of them.</p>
+    <div class="stat"><b id="count">0</b><small>Entries stored<br><span id="tagline"></span></small></div>
+  </section>
+
+  <details class="card" open>
+    <summary>Add an entry</summary>
+    <form id="addForm">
+      <label>Title
+        <input id="title" placeholder="Launch freeze starts 7 Nov" autocomplete="off">
+      </label>
+      <label>Detail
+        <textarea id="detail" rows="3" placeholder="What an agent should be able to repeat later."></textarea>
+      </label>
+      <div class="grid2">
+        <label>Kind
+          <select id="kind">
+            <option>Fact</option><option>Number</option><option>Decision</option>
+            <option>Person</option><option>Quote</option><option>Idea</option>
+          </select>
+        </label>
+        <label>Source
+          <input id="source" placeholder="Slack, doc, Mikki" autocomplete="off">
+        </label>
+      </div>
+      <div class="row">
+        <button class="primary" type="submit">Save entry</button>
+        <span class="note" id="formNote" role="status"></span>
+      </div>
+    </form>
+  </details>
+
+  <details class="card" open>
+    <summary>Stored entries</summary>
+    <div class="filters" id="filters" role="group" aria-label="Filter by kind"></div>
+    <input id="search" type="search" placeholder="Search titles, details, sources" aria-label="Search entries">
+    <div id="list"></div>
+  </details>
+
+  <details class="card" open>
+    <summary>Present it</summary>
+    <p class="lede">Builds a cover slide, one slide per entry newest first, and a closing slide. Arrow keys move, Escape closes.</p>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="build" type="button">Build presentation</button>
+      <button class="ghost" id="clear" type="button">Clear all</button>
+    </div>
+  </details>
+</main>
+
+<footer>Entries stay in this browser only. The three seeded entries are marked as samples until you add your own.</footer>
+
+<div id="deck" role="dialog" aria-modal="true" aria-label="Presentation">
+  <div id="slide"></div>
+  <div id="deckbar">
+    <span id="counter" class="note"></span>
+    <div class="row">
+      <button id="back" type="button">Back</button>
+      <button id="next" type="button">Next</button>
+      <button id="close" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// Agent memory deck — ported from Mikki's Base44 idea (2026-12-12).
+// Entries are browser-local by design: nothing is sent to a server or agent.
+const KEY = "agent-memory-entries-v1";
+const KINDS = ["Fact", "Number", "Decision", "Person", "Quote", "Idea"];
+const DAY = 86400000;
+
+const samples = () => [
+  { id: "s1", tag: "Decision", title: "Launch freeze starts 7 Nov",
+    detail: "No new features merge after this date. Only fixes that land before the 14th.",
+    source: "sample", ts: Date.now() - 3 * DAY },
+  { id: "s2", tag: "Number", title: "Trial conversion is 8.4%",
+    detail: "Up from 6.1% last quarter, after the onboarding rewrite.",
+    source: "sample", ts: Date.now() - 2 * DAY },
+  { id: "s3", tag: "Person", title: "Dana owns the launch email",
+    detail: "Copy due Friday, sends to the full list on the 12th.",
+    source: "sample", ts: Date.now() - DAY },
+];
+
+let storageOk = true;
+try {
+  localStorage.setItem(KEY + ":probe", "1");
+  localStorage.removeItem(KEY + ":probe");
+} catch { storageOk = false; }
+
+function load() {
+  if (!storageOk) return samples();
+  const raw = localStorage.getItem(KEY);
+  // Seed only on first run. An explicitly emptied deck (Clear all) stores
+  // "[]" and must stay empty — the Base44 original re-seeded on reload.
+  if (raw === null) {
+    const seeded = samples();
+    save(seeded);
+    return seeded;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+function save(entries) {
+  if (!storageOk) return false;
+  try { localStorage.setItem(KEY, JSON.stringify(entries)); return true; }
+  catch { return false; }
+}
+
+let entries = load();
+let filter = "All";
+let slides = [];
+let slideIndex = 0;
+
+const $ = (id) => document.getElementById(id);
+const sorted = () => [...entries].sort((a, b) => b.ts - a.ts);
+const isSample = (e) => e.source === "sample";
+
+function tagline() {
+  const total = entries.length;
+  const sampleCount = entries.filter(isSample).length;
+  if (total === 0) return "Nothing stored yet.";
+  if (sampleCount === total) return "These are sample entries. Add your own to replace them.";
+  if (sampleCount > 0) return `${total} stored, ${sampleCount} still sample.`;
+  return "Saved in this browser. Present them any time.";
+}
+
+function renderFilters() {
+  const wrap = $("filters");
+  wrap.replaceChildren();
+  for (const kind of ["All", ...KINDS]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = kind;
+    button.setAttribute("aria-pressed", String(filter === kind));
+    button.addEventListener("click", () => { filter = kind; render(); });
+    wrap.append(button);
+  }
+}
+
+function renderList() {
+  const query = $("search").value.trim().toLowerCase();
+  const visible = sorted().filter((entry) => {
+    if (filter !== "All" && entry.tag !== filter) return false;
+    if (!query) return true;
+    return [entry.title, entry.detail, entry.source, entry.tag]
+      .join(" ").toLowerCase().includes(query);
+  });
+
+  const list = $("list");
+  list.replaceChildren();
+  if (visible.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = entries.length === 0
+      ? "Nothing here yet. Add an entry above and it will show up in the deck."
+      : "No entries match that search or filter.";
+    list.append(empty);
+    return;
+  }
+
+  for (const entry of visible) {
+    const row = document.createElement("div");
+    row.className = "entry";
+
+    const body = document.createElement("div");
+    const title = document.createElement("h3");
+    title.textContent = entry.title;
+    const detail = document.createElement("p");
+    detail.textContent = entry.detail || "";
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const date = new Date(entry.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    meta.textContent = [entry.tag, date, entry.source].filter(Boolean).join(" · ");
+    body.append(title, detail, meta);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => {
+      entries = entries.filter((e) => e.id !== entry.id);
+      save(entries);
+      render();
+    });
+
+    row.append(body, remove);
+    list.append(row);
+  }
+}
+
+function render() {
+  $("count").textContent = String(entries.length);
+  $("tagline").textContent = tagline();
+  $("build").disabled = entries.length === 0;
+  $("clear").disabled = entries.length === 0;
+  renderFilters();
+  renderList();
+}
+
+$("addForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const title = $("title").value.trim();
+  if (!title) {
+    $("formNote").textContent = "A title is needed.";
+    $("title").focus();
+    return;
+  }
+  entries.push({
+    id: "e" + Date.now() + Math.random().toString(36).slice(2, 7),
+    title,
+    detail: $("detail").value.trim(),
+    tag: $("kind").value,
+    source: $("source").value.trim(),
+    ts: Date.now(),
+  });
+  const persisted = save(entries);
+  $("formNote").textContent = persisted ? "Saved." : "Added for this session only.";
+  $("title").value = "";
+  $("detail").value = "";
+  $("source").value = "";
+  render();
+});
+
+$("search").addEventListener("input", renderList);
+
+$("clear").addEventListener("click", () => {
+  if (!confirm(`Remove all ${entries.length} entries?`)) return;
+  entries = [];
+  save(entries);
+  render();
+});
+
+function buildSlides() {
+  const ordered = sorted();
+  const counts = new Map();
+  for (const entry of ordered) counts.set(entry.tag, (counts.get(entry.tag) || 0) + 1);
+  const coverDetail = [...counts.entries()]
+    .map(([kind, n]) => `${n} ${kind.toLowerCase()}`).join(" · ");
+
+  slides = [{
+    eyebrow: `Presentation · ${ordered.length} entries`,
+    title: "What we know so far",
+    detail: coverDetail,
+  }];
+  ordered.forEach((entry, i) => {
+    slides.push({
+      eyebrow: `${entry.tag} · ${i + 1} of ${ordered.length}`,
+      title: entry.title,
+      detail: entry.detail || "",
+      source: entry.source ? `Source: ${entry.source}` : "",
+    });
+  });
+  slides.push({
+    eyebrow: "End of deck",
+    title: `${ordered.length} entries, ${counts.size} kinds`,
+    detail: "Built from everything stored above. Add more entries and rebuild for a longer deck.",
+  });
+}
+
+function showSlide() {
+  const slide = slides[slideIndex];
+  const wrap = $("slide");
+  wrap.replaceChildren();
+  const eyebrow = document.createElement("div");
+  eyebrow.className = "eyebrow";
+  eyebrow.textContent = slide.eyebrow;
+  const title = document.createElement("h2");
+  title.textContent = slide.title;
+  wrap.append(eyebrow, title);
+  if (slide.detail) {
+    const detail = document.createElement("p");
+    detail.textContent = slide.detail;
+    wrap.append(detail);
+  }
+  if (slide.source) {
+    const source = document.createElement("p");
+    source.textContent = slide.source;
+    wrap.append(source);
+  }
+  $("counter").textContent = `${slideIndex + 1} / ${slides.length}`;
+  $("back").disabled = slideIndex === 0;
+  $("next").disabled = slideIndex === slides.length - 1;
+}
+
+function closeDeck() { $("deck").classList.remove("open"); }
+
+$("build").addEventListener("click", () => {
+  buildSlides();
+  slideIndex = 0;
+  $("deck").classList.add("open");
+  showSlide();
+  $("close").focus();
+});
+$("back").addEventListener("click", () => { if (slideIndex > 0) { slideIndex--; showSlide(); } });
+$("next").addEventListener("click", () => { if (slideIndex < slides.length - 1) { slideIndex++; showSlide(); } });
+$("close").addEventListener("click", closeDeck);
+
+document.addEventListener("keydown", (event) => {
+  if (!$("deck").classList.contains("open")) return;
+  if (event.key === "Escape") closeDeck();
+  else if (["ArrowRight", " ", "PageDown"].includes(event.key)) $("next").click();
+  else if (["ArrowLeft", "PageUp"].includes(event.key)) $("back").click();
+});
+
+render();
+</script>
+</body>
+</html>
