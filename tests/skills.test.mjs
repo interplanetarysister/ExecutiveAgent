@@ -32,6 +32,7 @@ const REAL_TOOLS = [
   "judge_submission", "list_knowledge", "list_documents",
   "browser_read", "browser_screenshot", "request_browser",
   "browser_task_status", "complete_browser_task",
+  "add_memory_entry", "list_memory_entries", "search_memory_entries",
 ];
 
 // Phrases from the old stubs that promised capabilities the Worker does

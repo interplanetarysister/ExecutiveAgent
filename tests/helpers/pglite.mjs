@@ -48,6 +48,7 @@ export const MIGRATION_MANIFEST = [
   "supabase/migrations/20261201_browser_skill.sql",
   "supabase/migrations/20261201_browser_skill_grants.sql",
   "supabase/migrations/20261201_register_executive_agent_skills.sql",
+  "supabase/migrations/20261212_agent_memory_entries.sql",
 ];
 
 /** A fresh in-memory Postgres with the Supabase-shaped auth schema. */

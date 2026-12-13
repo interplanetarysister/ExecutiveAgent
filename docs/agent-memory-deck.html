@@ -7,8 +7,9 @@
 <style>
   :root{--bg:#0b0e13;--panel:rgba(20,25,34,.72);--panel2:#0f141c;--line:#232b38;--text:#e6ecf5;--dim:#8b98ac;--accent:#5b9dff;--bad:#ff8b8b}
   *{box-sizing:border-box}
+  [hidden]{display:none!important}
   body{margin:0;font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(900px 500px at 80% -10%,#16283f 0,var(--bg) 55%);color:var(--text)}
-  header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line)}
+  header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
   header a{color:var(--accent);font-size:13px;text-decoration:none}
   h1{font-size:15px;margin:0} h1 span{color:var(--dim);font-weight:400}
   main{padding:18px;max-width:940px;margin:0 auto;display:grid;gap:14px}
@@ -19,9 +20,10 @@
   .stat{display:flex;align-items:baseline;gap:14px;margin-top:14px}
   .stat b{font-size:44px;line-height:1}
   .stat small{color:var(--dim)}
-  details.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px;backdrop-filter:blur(10px)}
+  details.card,.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px;backdrop-filter:blur(10px)}
   details.card>summary{cursor:pointer;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
   details.card[open]>summary{margin-bottom:12px}
+  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:0 0 12px}
   form{display:grid;gap:10px}
   label{display:grid;gap:4px;font-size:13px;color:var(--dim)}
   input,select,textarea,button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:8px 10px}
@@ -34,6 +36,10 @@
   button:disabled{opacity:.45;cursor:not-allowed}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .note{font-size:13px;color:var(--dim);min-height:1.2em}
+  .err{color:var(--bad);font-size:13px;white-space:pre-wrap}
+  .muted{color:var(--dim);font-size:13px}
+  #gate{max-width:440px;margin:6vh auto 0;width:100%}
+  #gate .card{display:grid;gap:10px}
   .filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
   .filters button{font-size:13px;padding:5px 11px;border-radius:999px}
   .filters button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
@@ -42,6 +48,7 @@
   .entry h3{margin:0 0 2px;font-size:15px}
   .entry p{margin:0;color:var(--dim)}
   .meta{font-size:12px;color:var(--dim);margin-top:4px}
+  .entry .actions{display:flex;gap:6px;align-items:flex-start}
   .empty{color:var(--dim);padding:8px 0}
   footer{max-width:940px;margin:0 auto;padding:0 18px 22px;color:var(--dim);font-size:13px}
   #deck{position:fixed;inset:0;background:var(--bg);z-index:20;display:none;flex-direction:column}
@@ -55,62 +62,109 @@
 <body>
 <header>
   <h1>Michelle Rogers <span>Executive</span></h1>
-  <a href="index.html">← Executive home</a>
+  <div class="row">
+    <a href="investor-tour.html">Investor tour</a>
+    <a href="index.html">← Executive home</a>
+    <span id="whoami" class="muted"></span>
+    <button id="signout" class="ghost" type="button" hidden>Sign out</button>
+  </div>
 </header>
 
 <main>
-  <section class="hero">
-    <div class="eyebrow">Agent memory · kept in this browser</div>
-    <h2>Store a fact, <em>build the deck</em></h2>
-    <p class="lede">Every entry an agent should remember lives in one place: searchable, filterable, and turned into a presentation when there are enough of them.</p>
-    <div class="stat"><b id="count">0</b><small>Entries stored<br><span id="tagline"></span></small></div>
+  <section id="gate" hidden>
+    <div class="card">
+      <h2>Agent memory deck</h2>
+      <p class="lede">This deck is private. Sign in with your authorized owner email — entries are shared with your Executive Agent, so nothing here is public.</p>
+      <form id="signinForm">
+        <label>Email
+          <input id="email" type="email" autocomplete="username" placeholder="you@example.com">
+        </label>
+        <label>Password
+          <input id="pw" type="password" autocomplete="current-password" placeholder="Password">
+        </label>
+        <div class="row">
+          <button class="primary" id="login" type="submit">Sign in</button>
+          <button class="ghost" id="magic" type="button">Email me a sign-in link</button>
+        </div>
+      </form>
+      <div id="gateMsg" class="err" role="status"></div>
+    </div>
   </section>
 
-  <details class="card" open>
-    <summary>Add an entry</summary>
-    <form id="addForm">
-      <label>Title
-        <input id="title" placeholder="Launch freeze starts 7 Nov" autocomplete="off">
-      </label>
-      <label>Detail
-        <textarea id="detail" rows="3" placeholder="What an agent should be able to repeat later."></textarea>
-      </label>
-      <div class="grid2">
-        <label>Kind
-          <select id="kind">
-            <option>Fact</option><option>Number</option><option>Decision</option>
-            <option>Person</option><option>Quote</option><option>Idea</option>
-          </select>
-        </label>
-        <label>Source
-          <input id="source" placeholder="Slack, doc, Mikki" autocomplete="off">
-        </label>
-      </div>
-      <div class="row">
-        <button class="primary" type="submit">Save entry</button>
-        <span class="note" id="formNote" role="status"></span>
-      </div>
-    </form>
-  </details>
-
-  <details class="card" open>
-    <summary>Stored entries</summary>
-    <div class="filters" id="filters" role="group" aria-label="Filter by kind"></div>
-    <input id="search" type="search" placeholder="Search titles, details, sources" aria-label="Search entries">
-    <div id="list"></div>
-  </details>
-
-  <details class="card" open>
-    <summary>Present it</summary>
-    <p class="lede">Builds a cover slide, one slide per entry newest first, and a closing slide. Arrow keys move, Escape closes.</p>
-    <div class="row" style="margin-top:12px">
-      <button class="primary" id="build" type="button">Build presentation</button>
-      <button class="ghost" id="clear" type="button">Clear all</button>
+  <section id="norole" hidden>
+    <div class="card">
+      <h2>No executive role</h2>
+      <p class="lede">You are signed in, but this account has no active owner or admin membership, so the memory deck stays closed. Sign out and use the owner account, or ask the owner to grant a membership.</p>
     </div>
-  </details>
+  </section>
+
+  <div id="app" hidden>
+    <section class="hero">
+      <div class="eyebrow">Agent memory · shared deck</div>
+      <h2>Store a fact, <em>build the deck</em></h2>
+      <p class="lede">Every entry an agent should remember lives in one place: searchable, filterable, recalled in agent chat, and turned into a presentation when there are enough of them.</p>
+      <div class="stat"><b id="count">0</b><small>Entries stored<br><span id="tagline"></span></small></div>
+    </section>
+
+    <section class="card" id="importCard" hidden style="margin-top:14px">
+      <h2>Entries from this browser</h2>
+      <p class="lede" id="importText"></p>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="importBtn" type="button">Import into the shared deck</button>
+        <button class="ghost" id="importDismiss" type="button">Not now</button>
+        <span class="note" id="importNote" role="status"></span>
+      </div>
+    </section>
+
+    <details class="card" id="formCard" open style="margin-top:14px">
+      <summary id="formSummary">Add an entry</summary>
+      <form id="addForm">
+        <label>Title
+          <input id="title" placeholder="Launch freeze starts 7 Nov" autocomplete="off" maxlength="300">
+        </label>
+        <label>Detail
+          <textarea id="detail" rows="3" placeholder="What an agent should be able to repeat later." maxlength="5000"></textarea>
+        </label>
+        <div class="grid2">
+          <label>Kind
+            <select id="kind">
+              <option value="fact">Fact</option><option value="number">Number</option><option value="decision">Decision</option>
+              <option value="person">Person</option><option value="quote">Quote</option><option value="idea">Idea</option>
+            </select>
+          </label>
+          <label>Source
+            <input id="source" placeholder="Slack, doc, Mikki" autocomplete="off" maxlength="300">
+          </label>
+        </div>
+        <div class="row">
+          <button class="primary" id="saveBtn" type="submit">Save entry</button>
+          <button class="ghost" id="cancelEdit" type="button" hidden>Cancel edit</button>
+          <span class="note" id="formNote" role="status"></span>
+        </div>
+      </form>
+    </details>
+
+    <details class="card" open style="margin-top:14px">
+      <summary>Stored entries</summary>
+      <div class="filters" id="filters" role="group" aria-label="Filter by kind"></div>
+      <input id="search" type="search" placeholder="Search titles, details, sources" aria-label="Search entries">
+      <div id="listNote" class="err" role="status"></div>
+      <div id="list"></div>
+    </details>
+
+    <details class="card" open style="margin-top:14px">
+      <summary>Present it</summary>
+      <p class="lede">Builds a cover slide, one slide per entry newest first, and a closing slide. Arrow keys move, Escape closes.</p>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="build" type="button">Build presentation</button>
+        <button class="ghost" id="clear" type="button">Clear all</button>
+        <span class="note" id="presentNote" role="status"></span>
+      </div>
+    </details>
+  </div>
 </main>
 
-<footer>Entries stay in this browser only. The three seeded entries are marked as samples until you add your own.</footer>
+<footer>Entries live in the Executive Agent database, readable only by an active owner/admin and your memory-capable agent. Nothing here is public.</footer>
 
 <div id="deck" role="dialog" aria-modal="true" aria-label="Presentation">
   <div id="slide"></div>
@@ -124,91 +178,144 @@
   </div>
 </div>
 
-<script>
+<script type="module">
 "use strict";
-// Agent memory deck — ported from Mikki's Base44 idea (2026-12-12).
-// Entries are browser-local by design: nothing is sent to a server or agent.
-const KEY = "agent-memory-entries-v1";
-const KINDS = ["Fact", "Number", "Decision", "Person", "Quote", "Idea"];
-const DAY = 86400000;
+// Agent memory deck — ported from Mikki's Base44 idea (2026-12-12), now
+// backed by executive.agent_memory_entries in the ExecutiveAgent Supabase
+// project. Same origin and project as the Executive console (index.html),
+// so a console session carries over. Only an active owner/admin membership
+// sees the deck; RLS (executive_can('manage')) is the real gate.
+const CFG = { supabaseUrl: "https://bimmfmydbmooarobilsq.supabase.co", anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJpbW1mbXlkYm1vb2Fyb2JpbHNxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU1NjE5MjksImV4cCI6MjExMTEzNzkyOX0.U716FAEBnA8-TsZj8694zt1hjVB9Nm6khHJxnrsD-q4" };
+const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+const sb = createClient(CFG.supabaseUrl, CFG.anonKey, { auth: { detectSessionInUrl: true, persistSession: true } });
 
-const samples = () => [
-  { id: "s1", tag: "Decision", title: "Launch freeze starts 7 Nov",
-    detail: "No new features merge after this date. Only fixes that land before the 14th.",
-    source: "sample", ts: Date.now() - 3 * DAY },
-  { id: "s2", tag: "Number", title: "Trial conversion is 8.4%",
-    detail: "Up from 6.1% last quarter, after the onboarding rewrite.",
-    source: "sample", ts: Date.now() - 2 * DAY },
-  { id: "s3", tag: "Person", title: "Dana owns the launch email",
-    detail: "Copy due Friday, sends to the full list on the 12th.",
-    source: "sample", ts: Date.now() - DAY },
+const KEY = "agent-memory-entries-v1"; // pre-backend browser-local entries, import source only
+const KINDS = [
+  { value: "fact", label: "Fact" }, { value: "number", label: "Number" },
+  { value: "decision", label: "Decision" }, { value: "person", label: "Person" },
+  { value: "quote", label: "Quote" }, { value: "idea", label: "Idea" },
 ];
+const kindLabel = (value) => (KINDS.find((k) => k.value === value) || {}).label || value;
+const COLUMNS = "id,kind,title,detail,source,created_by,created_by_agent_id,created_via,created_at,updated_at";
+const exec = () => sb.schema("executive");
 
-let storageOk = true;
-try {
-  localStorage.setItem(KEY + ":probe", "1");
-  localStorage.removeItem(KEY + ":probe");
-} catch { storageOk = false; }
-
-function load() {
-  if (!storageOk) return samples();
-  const raw = localStorage.getItem(KEY);
-  // Seed only on first run. An explicitly emptied deck (Clear all) stores
-  // "[]" and must stay empty — the Base44 original re-seeded on reload.
-  if (raw === null) {
-    const seeded = samples();
-    save(seeded);
-    return seeded;
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch { return []; }
-}
-
-function save(entries) {
-  if (!storageOk) return false;
-  try { localStorage.setItem(KEY, JSON.stringify(entries)); return true; }
-  catch { return false; }
-}
-
-let entries = load();
-let filter = "All";
+let session = null, me = null, role = null;
+let entries = [];
+let filter = "all";
+let editingId = null;
 let slides = [];
 let slideIndex = 0;
 
 const $ = (id) => document.getElementById(id);
-const sorted = () => [...entries].sort((a, b) => b.ts - a.ts);
-const isSample = (e) => e.source === "sample";
+const canManage = () => ["owner", "admin"].includes(role);
+
+function show(state) {
+  $("gate").hidden = state !== "gate";
+  $("norole").hidden = state !== "norole";
+  $("app").hidden = state !== "app";
+  $("signout").hidden = state === "gate";
+  if (state !== "app") { entries = []; editingId = null; }
+}
+
+function gateMsg(text) { $("gateMsg").textContent = text || ""; }
+
+async function loadIdentity() {
+  me = session.user;
+  const { data, error } = await sb.from("executive_memberships")
+    .select("role,active").eq("user_id", me.id).maybeSingle();
+  role = !error && data?.active ? data.role : null;
+  $("whoami").textContent = (me.email || me.id) + (role ? " · " + role : " · no executive role");
+}
+
+async function enter() {
+  await loadIdentity();
+  if (!canManage()) { show("norole"); return; }
+  show("app");
+  await loadEntries();
+  offerImport();
+}
+
+async function boot() {
+  const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+  const err = hash.get("error_description");
+  if (err) gateMsg("That link could not be used: " + err.replace(/\+/g, " "));
+  const { data } = await sb.auth.getSession();
+  session = data.session;
+  if (session) await enter();
+  else show("gate");
+}
+
+$("signinForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  gateMsg("");
+  const { error } = await sb.auth.signInWithPassword({
+    email: $("email").value.trim(), password: $("pw").value,
+  });
+  if (error) return gateMsg(error.message);
+  const { data } = await sb.auth.getSession();
+  session = data.session;
+  await enter();
+});
+
+$("magic").addEventListener("click", async () => {
+  gateMsg("");
+  const email = $("email").value.trim();
+  if (!email) return gateMsg("Enter your email first.");
+  // shouldCreateUser:false — a sign-in link must never mint a new account.
+  const { error } = await sb.auth.signInWithOtp({
+    email,
+    options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname },
+  });
+  gateMsg(error ? error.message : "Sign-in link sent. Open it on this device.");
+});
+
+$("signout").addEventListener("click", async () => {
+  await sb.auth.signOut();
+  session = null; me = null; role = null;
+  $("whoami").textContent = "";
+  show("gate");
+});
+
+async function loadEntries() {
+  const { data, error } = await exec().from("agent_memory_entries")
+    .select(COLUMNS).order("created_at", { ascending: false });
+  if (error) {
+    $("listNote").textContent = "Could not load entries: " + error.message;
+    entries = [];
+  } else {
+    $("listNote").textContent = "";
+    entries = Array.isArray(data) ? data : [];
+  }
+  render();
+}
 
 function tagline() {
   const total = entries.length;
-  const sampleCount = entries.filter(isSample).length;
   if (total === 0) return "Nothing stored yet.";
-  if (sampleCount === total) return "These are sample entries. Add your own to replace them.";
-  if (sampleCount > 0) return `${total} stored, ${sampleCount} still sample.`;
-  return "Saved in this browser. Present them any time.";
+  const byAgent = entries.filter((e) => e.created_via === "agent_mcp").length;
+  if (byAgent === 0) return "Saved in the shared deck. Present them any time.";
+  return `${total} stored, ${byAgent} added by your agent.`;
 }
 
 function renderFilters() {
   const wrap = $("filters");
   wrap.replaceChildren();
-  for (const kind of ["All", ...KINDS]) {
+  for (const kind of [{ value: "all", label: "All" }, ...KINDS]) {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = kind;
-    button.setAttribute("aria-pressed", String(filter === kind));
-    button.addEventListener("click", () => { filter = kind; render(); });
+    button.textContent = kind.label;
+    button.setAttribute("aria-pressed", String(filter === kind.value));
+    button.addEventListener("click", () => { filter = kind.value; render(); });
     wrap.append(button);
   }
 }
 
 function renderList() {
   const query = $("search").value.trim().toLowerCase();
-  const visible = sorted().filter((entry) => {
-    if (filter !== "All" && entry.tag !== filter) return false;
+  const visible = entries.filter((entry) => {
+    if (filter !== "all" && entry.kind !== filter) return false;
     if (!query) return true;
-    return [entry.title, entry.detail, entry.source, entry.tag]
+    return [entry.title, entry.detail, entry.source, kindLabel(entry.kind)]
       .join(" ").toLowerCase().includes(query);
   });
 
@@ -235,21 +342,26 @@ function renderList() {
     detail.textContent = entry.detail || "";
     const meta = document.createElement("div");
     meta.className = "meta";
-    const date = new Date(entry.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    meta.textContent = [entry.tag, date, entry.source].filter(Boolean).join(" · ");
+    const date = new Date(entry.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    const via = entry.created_via === "agent_mcp" ? "added by agent" : "added by you";
+    meta.textContent = [kindLabel(entry.kind), date, entry.source, via].filter(Boolean).join(" · ");
     body.append(title, detail, meta);
 
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "ghost";
+    edit.textContent = "Edit";
+    edit.addEventListener("click", () => startEdit(entry));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "ghost";
     remove.textContent = "Remove";
-    remove.addEventListener("click", () => {
-      entries = entries.filter((e) => e.id !== entry.id);
-      save(entries);
-      render();
-    });
+    remove.addEventListener("click", () => removeEntry(entry));
+    actions.append(edit, remove);
 
-    row.append(body, remove);
+    row.append(body, actions);
     list.append(row);
   }
 }
@@ -263,7 +375,34 @@ function render() {
   renderList();
 }
 
-$("addForm").addEventListener("submit", (event) => {
+function resetForm() {
+  editingId = null;
+  $("title").value = "";
+  $("detail").value = "";
+  $("source").value = "";
+  $("kind").value = "fact";
+  $("formSummary").textContent = "Add an entry";
+  $("saveBtn").textContent = "Save entry";
+  $("cancelEdit").hidden = true;
+}
+
+function startEdit(entry) {
+  editingId = entry.id;
+  $("title").value = entry.title;
+  $("detail").value = entry.detail || "";
+  $("source").value = entry.source || "";
+  $("kind").value = entry.kind;
+  $("formSummary").textContent = "Edit entry";
+  $("saveBtn").textContent = "Save changes";
+  $("cancelEdit").hidden = false;
+  $("formNote").textContent = "";
+  $("formCard").open = true;
+  $("title").focus();
+}
+
+$("cancelEdit").addEventListener("click", () => { resetForm(); $("formNote").textContent = ""; });
+
+$("addForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const title = $("title").value.trim();
   if (!title) {
@@ -271,46 +410,135 @@ $("addForm").addEventListener("submit", (event) => {
     $("title").focus();
     return;
   }
-  entries.push({
-    id: "e" + Date.now() + Math.random().toString(36).slice(2, 7),
+  const payload = {
+    kind: $("kind").value,
     title,
     detail: $("detail").value.trim(),
-    tag: $("kind").value,
-    source: $("source").value.trim(),
-    ts: Date.now(),
-  });
-  const persisted = save(entries);
-  $("formNote").textContent = persisted ? "Saved." : "Added for this session only.";
-  $("title").value = "";
-  $("detail").value = "";
-  $("source").value = "";
-  render();
+    source: $("source").value.trim() || null,
+  };
+  $("saveBtn").disabled = true;
+  try {
+    if (editingId) {
+      const { data, error } = await exec().from("agent_memory_entries")
+        .update({ ...payload, updated_at: new Date().toISOString() })
+        .eq("id", editingId).select(COLUMNS).single();
+      if (error) throw error;
+      entries = entries.map((e) => (e.id === data.id ? data : e));
+      $("formNote").textContent = "Changes saved.";
+    } else {
+      const { data, error } = await exec().from("agent_memory_entries")
+        .insert({ ...payload, created_by: me.id, created_via: "owner_deck" })
+        .select(COLUMNS).single();
+      if (error) throw error;
+      entries = [data, ...entries];
+      $("formNote").textContent = "Saved.";
+    }
+    resetForm();
+    render();
+  } catch (error) {
+    // Keep the form text so nothing typed is lost.
+    $("formNote").textContent = "Could not save: " + (error.message || error);
+  } finally {
+    $("saveBtn").disabled = false;
+  }
 });
+
+async function removeEntry(entry) {
+  const { error } = await exec().from("agent_memory_entries").delete().eq("id", entry.id);
+  if (error) {
+    $("listNote").textContent = "Could not remove: " + error.message;
+    return;
+  }
+  $("listNote").textContent = "";
+  if (editingId === entry.id) resetForm();
+  entries = entries.filter((e) => e.id !== entry.id);
+  render();
+}
 
 $("search").addEventListener("input", renderList);
 
-$("clear").addEventListener("click", () => {
+$("clear").addEventListener("click", async () => {
   if (!confirm(`Remove all ${entries.length} entries?`)) return;
+  const { error } = await exec().from("agent_memory_entries").delete().not("id", "is", null);
+  if (error) {
+    $("presentNote").textContent = "Could not clear: " + error.message;
+    return;
+  }
+  $("presentNote").textContent = "";
+  resetForm();
   entries = [];
-  save(entries);
   render();
 });
 
+// One-time import of pre-backend browser-local entries. Sample entries
+// (source "sample") never import; the local key is cleared only after the
+// batch insert succeeds, and dismissing keeps the local data untouched.
+function localImportable() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e) => e && e.source !== "sample"
+      && typeof e.title === "string" && e.title.trim());
+  } catch { return []; }
+}
+
+function offerImport() {
+  const local = localImportable();
+  if (local.length === 0) { $("importCard").hidden = true; return; }
+  $("importText").textContent =
+    `${local.length} ${local.length === 1 ? "entry" : "entries"} from this browser's old local deck `
+    + `${local.length === 1 ? "is" : "are"} not in the shared deck yet. Import `
+    + `${local.length === 1 ? "it" : "them"} so your agent can recall ${local.length === 1 ? "it" : "them"} too.`;
+  $("importCard").hidden = false;
+}
+
+$("importDismiss").addEventListener("click", () => { $("importCard").hidden = true; });
+
+$("importBtn").addEventListener("click", async () => {
+  const local = localImportable();
+  if (local.length === 0) { $("importCard").hidden = true; return; }
+  const now = new Date().toISOString();
+  const rows = local.map((e) => {
+    const kind = String(e.tag || "").trim().toLowerCase();
+    const ts = typeof e.ts === "number" && Number.isFinite(e.ts) ? new Date(e.ts) : null;
+    const created = ts && !Number.isNaN(ts.getTime()) ? ts.toISOString() : now;
+    return {
+      kind: KINDS.some((k) => k.value === kind) ? kind : "fact",
+      title: e.title.trim().slice(0, 300),
+      detail: typeof e.detail === "string" ? e.detail.slice(0, 5000) : "",
+      source: typeof e.source === "string" && e.source.trim() ? e.source.trim().slice(0, 300) : null,
+      created_by: me.id,
+      created_via: "owner_deck",
+      created_at: created,
+      updated_at: created,
+    };
+  });
+  $("importBtn").disabled = true;
+  const { error } = await exec().from("agent_memory_entries").insert(rows).select(COLUMNS);
+  $("importBtn").disabled = false;
+  if (error) {
+    $("importNote").textContent = "Import failed, local entries kept: " + error.message;
+    return;
+  }
+  try { localStorage.removeItem(KEY); } catch { /* already imported; a stale key only re-offers */ }
+  $("importCard").hidden = true;
+  await loadEntries();
+});
+
 function buildSlides() {
-  const ordered = sorted();
   const counts = new Map();
-  for (const entry of ordered) counts.set(entry.tag, (counts.get(entry.tag) || 0) + 1);
+  for (const entry of entries) counts.set(entry.kind, (counts.get(entry.kind) || 0) + 1);
   const coverDetail = [...counts.entries()]
-    .map(([kind, n]) => `${n} ${kind.toLowerCase()}`).join(" · ");
+    .map(([kind, n]) => `${n} ${kind}`).join(" · ");
 
   slides = [{
-    eyebrow: `Presentation · ${ordered.length} entries`,
+    eyebrow: `Presentation · ${entries.length} entries`,
     title: "What we know so far",
     detail: coverDetail,
   }];
-  ordered.forEach((entry, i) => {
+  entries.forEach((entry, i) => {
     slides.push({
-      eyebrow: `${entry.tag} · ${i + 1} of ${ordered.length}`,
+      eyebrow: `${kindLabel(entry.kind)} · ${i + 1} of ${entries.length}`,
       title: entry.title,
       detail: entry.detail || "",
       source: entry.source ? `Source: ${entry.source}` : "",
@@ -318,7 +546,7 @@ function buildSlides() {
   });
   slides.push({
     eyebrow: "End of deck",
-    title: `${ordered.length} entries, ${counts.size} kinds`,
+    title: `${entries.length} entries, ${counts.size} kinds`,
     detail: "Built from everything stored above. Add more entries and rebuild for a longer deck.",
   });
 }
@@ -368,7 +596,7 @@ document.addEventListener("keydown", (event) => {
   else if (["ArrowLeft", "PageUp"].includes(event.key)) $("back").click();
 });
 
-render();
+boot();
 </script>
 </body>
 </html>

@@ -14,17 +14,42 @@ never drift apart.
 ## Auth — two modes, two tool sets
 
 - **Agent key** (a registered agent's API key, `Authorization: Bearer <key>`):
-  filing tools only.
+  filing, browser, and memory tools.
   - `file_knowledge` — file one researched finding into the executive
     knowledge base (same contract as `POST /v1/agent/knowledge`). Claim
     `source-checked` only for a source actually opened and read; anything
     else is filed unverified.
   - `submit_research` — submit a research entry with sources for
     verification (same contract as `POST /v1/agent/research`).
+  - `browser_read` — open a public page in a real browser and read it as
+    Markdown (direct Browser Run read; `browser_direct` capability).
+    Public pages only: no sign-in, no cookies, no interaction. Counts
+    against the shared 480-browser-seconds-per-UTC-day budget.
+  - `browser_screenshot` — capture a public page as a PNG stored in R2
+    (`browser_direct` capability, same daily budget). Returns the R2 key.
+  - `request_browser` — ask the owner to run a browser task in a full
+    browser: signed-in sessions, clicking, typing, forms, downloads
+    (`browser_request` capability). State-changing work is flagged for
+    owner approval first.
+  - `browser_task_status` — check the status and result of one of the
+    agent's own browser tasks (direct or requested).
+  - `add_memory_entry` — store one entry in the shared agent memory deck
+    (`fact`, `number`, `decision`, `person`, `quote`, or `idea`; same
+    contract as `POST /v1/agent/memory`; `memory` capability). Add-only:
+    agents never edit or delete entries — the owner manages them in the
+    deck. Source-only until migration step 22
+    (`20261212_agent_memory_entries.sql`) is applied live and the Worker
+    redeployed.
+  - `list_memory_entries` — list memory deck entries, newest first
+    (optional `kind`, `limit` 1–100, default 50; `memory` capability).
+  - `search_memory_entries` — substring search across entry
+    title/detail/source, newest first (optional `kind`, `limit`;
+    `memory` capability).
 - **Owner JWT** (the owner's Supabase session token, `Authorization:
   Bearer <jwt>`; the owner must have an active `owner`/`admin` membership):
   - `agent_chat` — chat with a registered agent using its registry chat
-    configuration (`POST /v1/chat`).
+    configuration (`POST /v1/chat`). Recent memory deck entries are
+    included as system context when available.
   - `verify_entry` — verify a research entry and record the verdict
     (`POST /v1/verify`).
   - `judge_submission` — judge a submission against its category criteria
@@ -33,6 +58,9 @@ never drift apart.
     `department`, `topic`, `limit` up to 100).
   - `list_documents` — list the owner's stored R2 documents (optional
     `prefix`).
+  - `complete_browser_task` — complete a requested browser task with its
+    result (`POST /v1/browser-tasks/complete`). Only requested tasks can
+    be completed this way; direct tasks are completed by the Worker.
 
 `tools/list` returns only the tools the caller's auth mode can use.
 
@@ -62,4 +90,10 @@ owner JWT: `tools/list` returned all five owner tools (`agent_chat`,
 `verify_entry`, `judge_submission`, `list_knowledge`, `list_documents`);
 `tools/call agent_chat` replied "Hello, I'm Michelle Rogers, Executive
 Agent for Interplanetary Fund." (model `@cf/meta/llama-3.1-8b-fast-v2`);
-`tools/call list_knowledge` returned the three newest entries.
+`tools/call list_knowledge` returned the three newest entries. The
+browser tools were verified live 2026-12-01 with a `browser_read` /
+`browser_screenshot` / `request_browser` round trip (see
+`supabase/MIGRATIONS.md` steps 19–20). The memory tools are source-only
+until migration step 22 is applied live and the Worker redeployed; they
+are covered locally by `tests/agent-memory.test.mjs` against both Worker
+copies.
