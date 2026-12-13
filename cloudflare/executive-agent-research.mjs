@@ -945,9 +945,18 @@ async function agentChat(request, env, token) {
   const history = messages.slice(-(maxMessages - 1)).map(m => ({ role: m.role, content: m.content }));
   const model = workersAiModel(agent.model);
   const memory = await memoryRecallContext(env, token);
+  // Identity re-anchor after the (shared, potentially long) memory block:
+  // specialist prompts seeded DB-direct described the agent in the third
+  // person, and the memory deck diluted identity enough that agents
+  // answered as a generic "AI assistant" (verified live 2026-12-13).
+  // The registry name is the display identity; restate it last so it is
+  // the freshest system instruction before the conversation.
+  const identity = "You are " + agent.name + ". Answer as " + agent.name +
+    "; when asked who you are, introduce yourself by that name and role, " +
+    "never as a generic AI assistant.";
   let result;
   try {
-    result = await env.AI.run(model, { messages: [{ role: "system", content: agent.system_prompt }, ...(memory ? [{ role: "system", content: memory }] : []), ...history], temperature: Number(agent.temperature ?? 0.7), max_tokens: Number(agent.max_tokens ?? 4096) });
+    result = await env.AI.run(model, { messages: [{ role: "system", content: agent.system_prompt }, ...(memory ? [{ role: "system", content: memory }] : []), { role: "system", content: identity }, ...history], temperature: Number(agent.temperature ?? 0.7), max_tokens: Number(agent.max_tokens ?? 4096) });
   } catch (e) { return json({ error: "The AI service could not be reached", detail: String(e?.message || e) }, 502); }
   const reply = typeof result === "string" ? result : result?.response;
   if (typeof reply !== "string") return json({ error: "The AI service returned no reply" }, 502);
