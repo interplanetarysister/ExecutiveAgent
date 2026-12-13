@@ -32,13 +32,14 @@ catalogue — 29 free university courses across 8 subject areas, already
 live in your database (`executive.knowledge`, department
 `Open Courseware`; `public.executive_research`, kind `curriculum`).
 
-**Activation note:** until the knowledge-entry activation runbook in
-`AGENT_KNOWLEDGE_ENTRY.md` has been executed, you cannot file through
-the endpoint yet. In the meantime, prepare every lesson and review as
-a payload file in the docs pattern (like the companion payloads) so
-nothing learned is lost; once activation lands, file the backlog
-through `POST /v1/agent/knowledge` and work the loop live from then
-on.
+**Activation note:** activation landed 2026-11-30 (see
+`AGENT_KNOWLEDGE_ENTRY.md`), and the prepared-payload backlog —
+including this brief's companion filing and the 2026-11-29
+learning-phase findings — was filed through `POST /v1/agent/knowledge`
+on 2026-12-13. The loop is worked live from here: file lessons
+through the endpoint when learned, not as payload files for later.
+Payload files remain only as the fallback if the endpoint is
+unavailable, so nothing learned is lost.
 
 ---
 

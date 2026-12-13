@@ -37,9 +37,10 @@ never drift apart.
     (`fact`, `number`, `decision`, `person`, `quote`, or `idea`; same
     contract as `POST /v1/agent/memory`; `memory` capability). Add-only:
     agents never edit or delete entries — the owner manages them in the
-    deck. Source-only until migration step 22
-    (`20261212_agent_memory_entries.sql`) is applied live and the Worker
-    redeployed.
+    deck. Live since migration step 22
+    (`20261212_agent_memory_entries.sql`) was applied 2026-12-12 and
+    the Worker redeployed; verified in the MCP tool listing
+    2026-12-13.
   - `list_memory_entries` — list memory deck entries, newest first
     (optional `kind`, `limit` 1–100, default 50; `memory` capability).
   - `search_memory_entries` — substring search across entry
@@ -93,7 +94,7 @@ Agent for Interplanetary Fund." (model `@cf/meta/llama-3.1-8b-fast-v2`);
 `tools/call list_knowledge` returned the three newest entries. The
 browser tools were verified live 2026-12-01 with a `browser_read` /
 `browser_screenshot` / `request_browser` round trip (see
-`supabase/MIGRATIONS.md` steps 19–20). The memory tools are source-only
-until migration step 22 is applied live and the Worker redeployed; they
-are covered locally by `tests/agent-memory.test.mjs` against both Worker
-copies.
+`supabase/MIGRATIONS.md` steps 19–20). The memory tools went live with migration step 22
+(applied 2026-12-12) and the Worker redeploy, and were verified in
+the agent-key MCP tool listing 2026-12-13; they are also covered
+locally by `tests/agent-memory.test.mjs` against both Worker copies.

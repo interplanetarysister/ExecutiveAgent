@@ -8,9 +8,12 @@ researched knowledge into the executive database **herself, end-to-end,
 with no human in the loop** — plus the activation runbook that turns the
 capability on in production.
 
-Status: **source-only.** The endpoint, the registry seed, and this brief
-are in the repository. Nothing is live until the Activation Runbook at
-the bottom is executed in a dashboard session with the owner's go-ahead.
+Status: **live.** The Activation Runbook at the bottom was executed
+2026-11-30 with the owner's go-ahead: the registry row is live, the
+Worker serves `POST /v1/agent/knowledge`, and the agent files through
+it herself (first filing 2026-11-30; backlog filing run 2026-12-13).
+The runbook is retained below as the record of activation and the
+procedure for rotation/revocation — it is not a pending step.
 
 ---
 
@@ -136,12 +139,13 @@ filing was downgraded; do not re-file to argue with it.
 
 ---
 
-## 2. Activation runbook (future dashboard session — do not improvise)
+## 2. Activation runbook (executed 2026-11-30 — retained as record; do not improvise)
 
-Everything below happens **only** with the owner's explicit go-ahead, in
-a browser session signed into the owner's accounts. No step is to be
-attempted from chat, and no secret value is ever typed into chat, a
-commit, or a log.
+Everything below happened **only** with the owner's explicit go-ahead,
+in a browser session signed into the owner's accounts, and the same
+rule binds any re-activation or rotation: no step is to be attempted
+from chat, and no secret value is ever typed into chat, a commit, or
+a log.
 
 1. **Apply the seed migration.** In the Supabase dashboard for project
    `bimmfmydbmooarobilsq` (SQL Editor), first run the duplicate-URL
