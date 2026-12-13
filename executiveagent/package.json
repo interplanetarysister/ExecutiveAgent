@@ -5,7 +5,7 @@
   "description": "Standalone AI business‑development executive agent.",
   "scripts": {
     "test": "npm --prefix .. test",
-    "extract-manual": "python scripts/extract_manual.py"
+    "extract-manual": "python3 scripts/extract_manual.py"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.5.0",

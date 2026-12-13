@@ -1,3 +1,5 @@
+# Extract executiveagent/data/manual.pdf to executiveagent/manual.txt
+# (gitignored). Local tool only. Requires: pip install -r scripts/requirements.txt
 import sys
 import os
 from pdfminer.high_level import extract_text

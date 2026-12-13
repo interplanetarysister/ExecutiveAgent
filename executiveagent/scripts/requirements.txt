@@ -1,0 +1,3 @@
+# Only dependency of scripts/extract_manual.py (local manual extraction;
+# not used by the Worker, console, or test suite).
+pdfminer.six
