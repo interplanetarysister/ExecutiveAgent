@@ -1,0 +1,20 @@
+// Redeploy route for the executive deadline monitor Worker.
+// Added 2026-12-13: the Worker was healthy (30-minute cron, receipts in
+// executive.scheduler_runs) but had no config in this repo, so there was
+// no recorded way to redeploy it. This file records that route; adding
+// it changed nothing live. Do not redeploy casually — the running
+// Worker is the known-good one.
+//
+// Secrets (set on the Worker, never in this repo):
+//   EXECUTIVE_SCHEDULER_TOKEN   digest-checked scheduler token
+//   SUPABASE_PUBLISHABLE_KEY    publishable key used as the RPC apikey
+// A wrangler deploy preserves existing secrets; it does not need their
+// values here.
+{
+  "name": "executive-deadline-monitor",
+  "main": "executive-deadline-monitor.mjs",
+  "compatibility_date": "2026-11-25",
+  "account_id": "ab53799fa1a2189dd6aee605504c9fa4",
+  "triggers": { "crons": ["*/30 * * * *"] },
+  "vars": { "SUPABASE_URL": "https://bimmfmydbmooarobilsq.supabase.co" }
+}

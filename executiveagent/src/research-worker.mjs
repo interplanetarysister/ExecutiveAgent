@@ -1086,7 +1086,7 @@ async function handleMcp(request, env) {
 async function handle(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
-      return json({service:"executive-agent-research",status:env.RESEARCH_BUCKET?"ok":"storage-unavailable"});
+      return json({service:"executive-agent-research",status:env.RESEARCH_BUCKET?"ok":"storage-unavailable",build:typeof env.BUILD_SHA==="string"&&env.BUILD_SHA?env.BUILD_SHA:"unknown"});
     }
     if (url.pathname === "/v1/agent/research") {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);
