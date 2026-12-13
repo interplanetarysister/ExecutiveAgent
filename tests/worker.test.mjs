@@ -99,6 +99,14 @@ function suite(name, worker) {
     const body = await res.json();
     assert.equal(body.service, "executive-agent-research");
     assert.equal(body.status, "ok");
+    assert.equal(body.build, "unknown");
+  });
+
+  test(name + ": health reports the injected BUILD_SHA", async () => {
+    const env = { ...makeEnv(fakeBucket()), BUILD_SHA: "0123456789abcdef" };
+    const res = await call(req("/health"), env);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).build, "0123456789abcdef");
   });
 
   test(name + ": health reports storage-unavailable without a bucket", async () => {

@@ -210,7 +210,14 @@ which applies exactly this manifest.
   (step 13, for the registry columns and category check). Before
   applying live, run the duplicate-`source_url` pre-check in the file
   header: pre-existing duplicates would make the unique index fail.
-- **Header status:** Source-only; NOT applied to the live project. Reconciliation (2026-12-01, repo evidence only): the agent row itself was verified live 2026-11-30 — the step-16 file's header records the row existed live, "registered by 20261128_register_michelle_rogers_agent.sql", before step 16 set its chat parameters. That verifies the row; it does not prove this file was applied live as a whole (its partial unique index on `public.executive_research(source_url)` is not separately evidenced), so the file stays source-only until the file as a whole is verified live.
+- **Header status:** Applied live (verified 2026-12-13). The earlier
+  source-only label was manifest drift: the agent row was verified live
+  2026-11-30 (see step 16's header), and on 2026-12-13 the file's other
+  effect was verified live too — the partial unique index
+  `executive_research_source_url_key` on
+  `public.executive_research(source_url) WHERE (source_url IS NOT NULL)`
+  exists in `pg_indexes`. Both effects are live, so this step is
+  recorded applied-live; do not re-apply it as a pending step.
 
 ### 16. `supabase/migrations/20261130_set_michelle_rogers_agent_parameters.sql`
 
@@ -246,7 +253,14 @@ which applies exactly this manifest.
 
 - **Purpose:** Registers the five Executive Agent knowledge skills — `business-law`, `economics`, `investing`, `psychology`, `social-engineering` — in `public.executive_skills` (one row each: slug, title, version, description, repo path as `storage_key`, filing department and capability flag in `config`, `enabled` true) and merges their capability flags (`business_law`, `economics`, `investing`, `psychology`, `social_engineering`) into the "Michelle Rogers — Executive Agent" row's `capabilities` jsonb, preserving the existing `knowledge_entry` / `research_submission` flags. The flags are registry records, not server-enforced gates: the Worker does not check them and no route depends on them; the discipline lives in each `executiveagent/skills/<name>/SKILL.md`. No key material is touched. The browser skill is deliberately NOT registered here — its tools and flags are Worker-enforced and predate this registry.
 - **Prerequisites:** Requires the foundation migration (step 2, for `public.executive_skills`) and the registration row (step 15). The migration fails rather than silently flagging nobody if the agent row is absent.
-- **Header status:** Source-only; NOT applied to the live project. Apply only with the owner's explicit go-ahead. The `SKILL.md` files are loadable from the repository regardless.
+- **Header status:** Applied live 2026-12-13 with the owner's explicit
+  go-ahead (hosted-only agent direction). Verified after apply: 5 rows
+  in `public.executive_skills` (business-law, economics, investing,
+  psychology, social-engineering — the browser skill remains
+  deliberately unregistered), the 5 capability flags merged into the
+  Executive Agent row alongside the existing flags, and the
+  `register_skills` audit row written. The migration is idempotent
+  (`ON CONFLICT (slug) DO UPDATE`), so a rebuild re-apply is safe.
 
 ### 22. `supabase/migrations/20261212_agent_memory_entries.sql`
 
@@ -280,7 +294,27 @@ which applies exactly this manifest.
   `capabilities.memory = true` on the Executive Agent row. The deck
   page uses the table directly; the Worker memory routes/tools and
   chat recall additionally need the Worker redeploy to go live.
+  (Step 21, left unapplied at that time, was applied live 2026-12-13;
+  see its entry.)
 
+
+### 23. `supabase/migrations/20261127_executive_opportunities_next_action.sql`
+
+- **Purpose:** Adds the `next_action` text column to
+  `public.executive_opportunities` (additive, `ADD COLUMN IF NOT
+  EXISTS`). The console's Funding section selects `next_action`, but
+  the live table came from the foundation migration (step 2), whose
+  definition has no such column; the reconcile migration (step 8)
+  already treats `next_action` as part of the canonical shape.
+- **Prerequisites:** Requires the foundation migration (step 2, for
+  `public.executive_opportunities`).
+- **Header status:** Applied live (verified 2026-12-13: the
+  `next_action` column exists on `public.executive_opportunities`).
+  This file was manifest drift until 2026-12-13 — on disk since
+  2026-11-27 but listed in no manifest. It is appended as step 23
+  rather than inserted at its chronological position so existing step
+  numbers do not change; the statement is idempotent and independent
+  of steps 3–22, so append order is safe for a rebuild.
 
 ## DO NOT APPLY
 
@@ -303,8 +337,9 @@ which applies exactly this manifest.
   database, conditioned on Supabase verified email identity and an
   owner-only allowlist. Do not put owner addresses or API secrets in this
   public repository.
-- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–14, 16, 17, 18, 19, and 20 are recorded applied live; step 4 is source-only by design — a no-op wherever the reconcile migration has already run — and step 15's file as a whole is source-only although its agent row was verified live 2026-11-30, per that step's note. Step 21 is source-only; NOT applied live. Step 22 was applied live 2026-12-12 (see its entry). Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
-- **Known manifest drift (2026-12-01):** `supabase/migrations/20261127_executive_opportunities_next_action.sql` exists on disk but is in no manifest — neither this file, `supabase/rebuild.sh`, nor `tests/helpers/pglite.mjs` lists it — and its header does not state a live-applied status. It was not added here because its live status could not be verified from the repo; reconcile it separately before relying on the manifest as a complete rebuild order.
+- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–23 are recorded applied live (step 15 verified whole-file live 2026-12-13, step 21 applied live 2026-12-13, step 22 applied live 2026-12-12, step 23 verified live 2026-12-13); step 4 is source-only by design — a no-op wherever the reconcile migration has already run. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
+- **Manifest drift reconciled 2026-12-13:** `supabase/migrations/20261127_executive_opportunities_next_action.sql` was on disk but in no manifest; it is now step 23 here, in `supabase/rebuild.sh`, and in `tests/helpers/pglite.mjs`, with its live status verified (see its entry).
+- **Migration tracker reality (verified 2026-12-13):** `supabase_migrations.schema_migrations` on the live project holds only 5 versions, all from 2026-11-26 (`20261126000000`, `20261126131900`, `20261126132200`, `20261126134000`, `20261126134500`). Everything after 2026-11-26 was applied outside the tracker (direct SQL via the Supabase helper), so the tracker does **not** reflect live state. This manifest is the rebuild order of record; do not infer "not applied" from a missing tracker row.
 - **Both migration directories are canonical and preserved.** New
   migrations go in the root `supabase/migrations/` directory.
 - **Never edit an applied migration.** If the schema needs to change, add

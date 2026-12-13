@@ -105,7 +105,19 @@ this repo, never in chat.
 | `EXECUTIVE_OWNER_EMAILS` | Worker secret/var | Already required; gates the member-JWT routes |
 | `BROWSER` | Browser Run binding | Declared in `executiveagent/wrangler.jsonc` (`"browser": {"binding": "BROWSER"}`). Powers the direct browser routes; without it they return 503. Free-tier metered; the Worker caps direct use at 480 browser-seconds per UTC day |
 | `RESEARCH_BUCKET` | R2 binding | Declared in `executiveagent/wrangler.jsonc` (bucket `researched-knowledge`). Stores documents and browser screenshots |
+| `BUILD_SHA` | Worker var | Set at deploy time to the full git commit SHA being deployed; `GET /health` reports it as `build`. It must be injected by the deploy step (wrangler `--var BUILD_SHA:<sha>` or the API deploy metadata), never hand-edited in source, so it cannot silently claim a commit that is not running. Absent or empty, `/health` reports `"build": "unknown"` |
 
 The Phase 1 migrations (`supabase/migrations/20261127_veritas_agents_registry.sql`
 and `20261127_veritas_nexus_domain.sql`) must be applied to the live
 project before these routes can work; see `supabase/MIGRATIONS.md`.
+
+## Deadline monitor Worker
+
+`cloudflare/executive-deadline-monitor.mjs` is a separate Worker on the
+same executive account: a `*/30 * * * *` cron that calls the
+token-guarded `public.executive_refresh_due_tasks(text)` RPC and leaves
+a receipt in `executive.scheduler_runs`. Its redeploy route is recorded
+in `cloudflare/wrangler.deadline-monitor.jsonc` (added 2026-12-13; the
+Worker was already running healthily without a repo config). Its
+secrets (`EXECUTIVE_SCHEDULER_TOKEN`, `SUPABASE_PUBLISHABLE_KEY`) live
+only on the Worker. Never deploy it to the iFund account.
