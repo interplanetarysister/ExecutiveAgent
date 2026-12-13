@@ -986,6 +986,27 @@ async function research(app) {
   }
 }
 
+/* reach-front-desk:start */
+// REACH is the single front desk for outreach, connections & discovery.
+// DISCOVER remains registered (row, key and audit history untouched) as the
+// specialist behind REACH, so it is annotated in the registry and is not
+// offered as a separate peer in the chat picker. Matching is name-normalized
+// so registry casing/whitespace ("Reach", " DISCOVER ") cannot split them.
+const normalizeAgentName = (name) => String(name || "").trim().toUpperCase();
+const REACH_CHAT_LABEL = "REACH — Front desk: outreach, connections & discovery";
+const DISCOVER_REGISTRY_LABEL = "DISCOVER — specialist behind REACH";
+const chatAgentLabel = (agent) =>
+  normalizeAgentName(agent?.name) === "REACH" ? REACH_CHAT_LABEL : agent?.name;
+const registryAgentLabel = (agent) =>
+  normalizeAgentName(agent?.name) === "DISCOVER" ? DISCOVER_REGISTRY_LABEL : agent?.name;
+const orderChatAgents = (agentsList) =>
+  (agentsList || [])
+    .filter((a) => a.system_prompt && normalizeAgentName(a.name) !== "DISCOVER")
+    .slice()
+    .sort((a, b) =>
+      (normalizeAgentName(b.name) === "REACH") - (normalizeAgentName(a.name) === "REACH"));
+/* reach-front-desk:end */
+
 async function agents(app) {
   const box = card("Agents — registry", el("div", { class: "muted", text: "Loading…" }));
   app.append(box);
@@ -995,8 +1016,9 @@ async function agents(app) {
   box.textContent = ""; box.append(el("h2", { text: "Agents — registry" }));
   if (error) fail(box, error);
   else box.append(table(["agent", "purpose", "runtime / host", "category", "status", "submissions", "model"],
-    (data || []).map(a => [a.name, s(a.purpose || a.role || ""), s([a.runtime, a.host].filter(Boolean).join(" · ")), s(a.category || ""), a.status + (a.is_active === false ? " (chat off)" : ""), a.submission_count ?? 0, s(a.model || "")]),
+    (data || []).map(a => [registryAgentLabel(a), s(a.purpose || a.role || ""), s([a.runtime, a.host].filter(Boolean).join(" · ")), s(a.category || ""), a.status + (a.is_active === false ? " (chat off)" : ""), a.submission_count ?? 0, s(a.model || "")]),
     "No agents registered yet."));
+  box.append(el("div", { class: "muted", style: "margin-top:10px", text: "Routing: REACH is the front desk for outreach, connections & discovery. DISCOVER is the specialist behind REACH — it stays in this registry with its own row, key and audit history, and is not offered as a separate chat peer." }));
   box.append(el("div", { class: "muted", style: "margin-top:10px", text: "Registry entries are the agents that file research (Veritas Version B). An entry may also carry chat configuration (Version A: category, model, system prompt) for agents members can talk to. API keys are never shown or stored here in clear text — only a SHA-256 hash is kept, set outside the console." }));
   if (canWrite()) {
     box.append(el("div", { class: "muted", style: "margin-top:14px", text: "Register an agent" }));
@@ -1023,7 +1045,7 @@ async function agents(app) {
     ]));
   }
 
-  const chatAgents = (data || []).filter(a => a.system_prompt);
+  const chatAgents = orderChatAgents(data);
   if (chatAgents.length) {
     const chatBox = card("Agent chat", el("div", { class: "muted", text: "Loading…" }));
     app.append(chatBox);
@@ -1046,7 +1068,7 @@ async function agents(app) {
     };
     chatBox.append(el("div", { class: "row" }, [
       el("select", { id: "chatAgent", onchange: () => { chatState.agentId = $("#chatAgent").value; chatState.messages = []; drawLog(); } },
-        chatAgents.map(a => el("option", { value: a.id, text: a.name, ...(a.id === chatState.agentId ? { selected: "selected" } : {}) })))
+        chatAgents.map(a => el("option", { value: a.id, text: chatAgentLabel(a), ...(a.id === chatState.agentId ? { selected: "selected" } : {}) })))
     ]));
     chatBox.append(log);
     drawLog();
