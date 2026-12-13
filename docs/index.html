@@ -839,25 +839,75 @@ async function documents(app) {
     return;
   }
   body.className = "";
+  body.textContent = "";
   if (!j.objects?.length) { body.className = "muted"; body.textContent = "No documents stored."; }
-  else body.append(table(["name", "size", ""], j.objects.map(o => [o.name, o.size, [el("button", { class: "mini", text: "download", onclick: async () => {
-    const rr = await call("/v1/documents/" + encodeURIComponent(o.name));
-    if (!rr.ok) return alert("Could not download: " + rr.status);
-    const b = await rr.blob(); const a = el("a", { href: URL.createObjectURL(b), download: o.name.split("/").pop() }); a.click();
-  } }), el("button", { class: "mini ghost", text: "delete", onclick: async () => {
-    if (!confirm("Permanently delete " + o.name + "?")) return;
-    const rr = await call("/v1/documents/" + encodeURIComponent(o.name), { method: "DELETE" });
-    if (!rr.ok) return alert("Could not delete document: " + rr.status);
-    render("documents");
-  } })]])));
+  else body.append(table(["name", "size", ""], j.objects.map(o => {
+    const downloadBtn = el("button", { class: "mini", text: "download", onclick: async () => {
+      downloadBtn.disabled = true;
+      try {
+        const rr = await call("/v1/documents/" + encodeURIComponent(o.name));
+        if (!rr.ok) { note(status, "Could not download " + o.name + ": HTTP " + rr.status, "err"); return; }
+        const b = await rr.blob();
+        const url = URL.createObjectURL(b);
+        const a = el("a", { href: url, download: o.name.split("/").pop() });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        note(status, "Downloaded " + o.name + " (" + b.size + " bytes).");
+      } catch (e) {
+        note(status, "Could not download " + o.name + ": " + e.message, "err");
+      } finally { downloadBtn.disabled = false; }
+    } });
+    // Two-step in-page confirm: native dialog prompts are invisible to
+    // automated browsers (auto-dismissed) and easy to miss, which made
+    // delete look broken. First click arms, second click deletes.
+    let armed = false, armTimer = null;
+    const deleteBtn = el("button", { class: "mini ghost", text: "delete", onclick: async () => {
+      if (!armed) {
+        armed = true;
+        deleteBtn.textContent = "confirm delete?";
+        note(status, "Click \"confirm delete?\" to permanently delete " + o.name + ".");
+        armTimer = setTimeout(() => { armed = false; deleteBtn.textContent = "delete"; }, 8000);
+        return;
+      }
+      clearTimeout(armTimer);
+      deleteBtn.disabled = true;
+      deleteBtn.textContent = "deleting…";
+      try {
+        const rr = await call("/v1/documents/" + encodeURIComponent(o.name), { method: "DELETE" });
+        if (!rr.ok) {
+          note(status, "Could not delete " + o.name + ": HTTP " + rr.status, "err");
+          deleteBtn.disabled = false;
+          deleteBtn.textContent = "delete";
+          armed = false;
+          return;
+        }
+        note(status, "Deleted " + o.name + ".");
+        render("documents");
+      } catch (e) {
+        note(status, "Could not delete " + o.name + ": " + e.message, "err");
+        deleteBtn.disabled = false;
+        deleteBtn.textContent = "delete";
+        armed = false;
+      }
+    } });
+    return [o.name, o.size, [downloadBtn, deleteBtn]];
+  })));
   const file = el("input", { type: "file", accept: ".pdf,.txt,.md,.json" });
-  body.append(el("div", { class: "row", style: "margin-top:12px" }, [file, el("button", { class: "primary", text: "Upload", onclick: async () => {
+  body.append(el("div", { class: "row", style: "margin-top:12px" }, [file, el("button", { class: "primary", text: "Upload", onclick: async (e) => {
     const f = file.files[0]; if (!f) return;
-    if (f.size > 10 * 1024 * 1024) return alert("Files must be 10 MB or smaller.");
-    const rr = await call("/v1/documents/" + encodeURIComponent(f.name), { method: "PUT", headers: { "content-type": f.type || "text/plain" }, body: f });
-    const jj = await rr.json().catch(() => ({}));
-    if (!rr.ok) return alert(jj.error || ("HTTP " + rr.status));
-    render("documents");
+    if (f.size > 10 * 1024 * 1024) { note(status, "Files must be 10 MB or smaller.", "err"); return; }
+    e.target.disabled = true;
+    try {
+      const rr = await call("/v1/documents/" + encodeURIComponent(f.name), { method: "PUT", headers: { "content-type": f.type || "text/plain" }, body: f });
+      const jj = await rr.json().catch(() => ({}));
+      if (!rr.ok) { note(status, jj.error || ("Upload failed: HTTP " + rr.status), "err"); return; }
+      note(status, "Uploaded " + f.name + ".");
+      render("documents");
+    } catch (err) {
+      note(status, "Could not upload " + f.name + ": " + err.message, "err");
+    } finally { e.target.disabled = false; }
   } })]));
 }
 
@@ -990,21 +1040,26 @@ async function research(app) {
 // REACH is the single front desk for outreach, connections & discovery.
 // DISCOVER remains registered (row, key and audit history untouched) as the
 // specialist behind REACH, so it is annotated in the registry and is not
-// offered as a separate peer in the chat picker. Matching is name-normalized
-// so registry casing/whitespace ("Reach", " DISCOVER ") cannot split them.
+// offered as a separate peer in the chat picker. Identity is the registry
+// `role` slug ("reach", "discover"); `name` is display text
+// ("REACH — IFund Front Door Agent") and must never be matched whole.
+// Rows without a role fall back to the name's leading token, so casing/
+// whitespace ("Reach", " DISCOVER ") cannot split them either.
 const normalizeAgentName = (name) => String(name || "").trim().toUpperCase();
+const agentKey = (agent) =>
+  normalizeAgentName(agent?.role) ||
+  normalizeAgentName(String(agent?.name || "").match(/[A-Za-z0-9]+/)?.[0]);
 const REACH_CHAT_LABEL = "REACH — Front desk: outreach, connections & discovery";
 const DISCOVER_REGISTRY_LABEL = "DISCOVER — specialist behind REACH";
 const chatAgentLabel = (agent) =>
-  normalizeAgentName(agent?.name) === "REACH" ? REACH_CHAT_LABEL : agent?.name;
+  agentKey(agent) === "REACH" ? REACH_CHAT_LABEL : agent?.name;
 const registryAgentLabel = (agent) =>
-  normalizeAgentName(agent?.name) === "DISCOVER" ? DISCOVER_REGISTRY_LABEL : agent?.name;
+  agentKey(agent) === "DISCOVER" ? DISCOVER_REGISTRY_LABEL : agent?.name;
 const orderChatAgents = (agentsList) =>
   (agentsList || [])
-    .filter((a) => a.system_prompt && normalizeAgentName(a.name) !== "DISCOVER")
+    .filter((a) => a.system_prompt && agentKey(a) !== "DISCOVER")
     .slice()
-    .sort((a, b) =>
-      (normalizeAgentName(b.name) === "REACH") - (normalizeAgentName(a.name) === "REACH"));
+    .sort((a, b) => (agentKey(b) === "REACH") - (agentKey(a) === "REACH"));
 /* reach-front-desk:end */
 
 async function agents(app) {
@@ -1055,7 +1110,7 @@ async function agents(app) {
     }
     chatBox.textContent = ""; chatBox.append(el("h2", { text: "Agent chat" }));
     const log = el("div", { style: "margin-top:10px" });
-    const agentName = () => chatAgents.find(a => a.id === chatState.agentId)?.name || "Agent";
+    const agentName = () => chatAgentLabel(chatAgents.find(a => a.id === chatState.agentId)) || "Agent";
     const drawLog = () => {
       log.textContent = "";
       if (!chatState.messages.length) { log.append(el("div", { class: "muted", text: "No messages yet. Say hello." })); return; }

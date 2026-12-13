@@ -331,6 +331,11 @@ function suite(name, worker) {
     assert.match(sent[1].content, /Agent memory deck/);
     assert.match(sent[1].content, /Launch freeze starts 7 Nov/);
     assert.match(sent[1].content, /\[number · 2026-12-03\] Trial conversion is 8\.4%/);
+    // Identity re-anchor after the memory block, before the conversation:
+    // specialist identity must survive memory dilution (2026-12-13).
+    assert.equal(sent[2].role, "system");
+    assert.match(sent[2].content, /^You are Michelle Rogers — Executive Agent\./);
+    assert.match(sent[2].content, /never as a generic AI assistant/);
     assert.equal(sent.at(-1).content, "When is the launch freeze?");
 
     // Before migration step 22 is applied the table does not exist:
@@ -340,7 +345,8 @@ function suite(name, worker) {
     const res2 = await chat(bare);
     assert.equal(res2.status, 200);
     const sent2 = calls.at(-1).messages;
-    assert.equal(sent2.length, 2, "system prompt + user message only");
+    assert.equal(sent2.length, 3, "system prompt + identity anchor + user message");
+    assert.match(sent2[1].content, /^You are Michelle Rogers — Executive Agent\./);
     assert.ok(!sent2.some((m) => /memory deck/i.test(m.content)));
   });
 
