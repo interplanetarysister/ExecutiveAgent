@@ -347,9 +347,224 @@ test(
       investing: true,
       psychology: true,
       social_engineering: true,
+      // Step 22 merges the Worker-enforced memory flag on top.
+      memory: true,
     });
     assert.equal(Number(rows[0].temperature), 0.7);
     assert.equal(rows[0].max_tokens, 4096);
     assert.equal(rows[0].is_active, true);
+  },
+);
+
+const ADMIN = "44444444-4444-4444-8444-444444444444";
+const VIEWER = "55555555-5555-4555-8555-555555555555";
+
+test(
+  "agent memory entries: manage-only RLS, author rules, constraints, memory flag scope",
+  { skip },
+  async (t) => {
+    const db = await rehearsedDb();
+    t.after(() => db.close());
+
+    // Seed users/memberships and a second, unflagged agent.
+    await actAs(db, "postgres");
+    await db.exec(`
+      insert into auth.users (id, email) values
+        ('${OWNER}', 'owner@example.com'),
+        ('${ADMIN}', 'admin@example.com'),
+        ('${RESEARCHER}', 'researcher@example.com'),
+        ('${VIEWER}', 'viewer@example.com'),
+        ('${OUTSIDER}', 'outsider@example.com');
+      insert into public.executive_memberships (user_id, role, active) values
+        ('${OWNER}', 'owner', true),
+        ('${ADMIN}', 'admin', true),
+        ('${RESEARCHER}', 'researcher', true),
+        ('${VIEWER}', 'viewer', true);
+      insert into executive.agents (name, host, capabilities)
+      values ('Other Agent', 'cloudflare', '{}'::jsonb);
+    `);
+
+    // Step 22 flags ONLY the Michelle Rogers row.
+    let { rows } = await db.query(
+      `select name, capabilities->'memory' as memory
+         from executive.agents order by name`,
+    );
+    assert.deepEqual(
+      rows.map((r) => [r.name, r.memory]),
+      [
+        ["Michelle Rogers (Base44)", null],
+        ["Michelle Rogers — Executive Agent", true],
+        ["Other Agent", null],
+      ],
+      "capabilities.memory lands only on the Michelle Rogers agent",
+    );
+    ({ rows } = await db.query(
+      `select id from executive.agents
+        where name = 'Michelle Rogers — Executive Agent'`,
+    ));
+    const agentId = rows[0].id;
+
+    // RLS on, policies present, no anon privilege.
+    ({ rows } = await db.query(
+      `select c.relrowsecurity as rls,
+              (select count(*) from pg_policies p
+                where p.schemaname = 'executive'
+                  and p.tablename = 'agent_memory_entries') as policies,
+              has_table_privilege('anon', 'executive.agent_memory_entries', 'select') as anon_select,
+              has_table_privilege('authenticated', 'executive.agent_memory_entries', 'insert') as auth_insert,
+              has_table_privilege('service_role', 'executive.agent_memory_entries', 'delete') as service_delete
+         from pg_class c
+         join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'executive' and c.relname = 'agent_memory_entries'`,
+    ));
+    assert.equal(rows[0].rls, true, "RLS enabled");
+    assert.equal(Number(rows[0].policies), 5, "select/insert/update/delete + service_all");
+    assert.equal(rows[0].anon_select, false, "anon holds no privilege");
+    assert.equal(rows[0].auth_insert, true);
+    assert.equal(rows[0].service_delete, true);
+
+    // Owner CRUD through the deck shape.
+    await actAs(db, "authenticated", OWNER);
+    await db.exec(`
+      insert into executive.agent_memory_entries
+        (kind, title, detail, source, created_by, created_via)
+      values ('decision', 'Launch freeze starts 7 Nov', 'Fixes only after.', 'Mikki',
+              '${OWNER}', 'owner_deck');
+    `);
+    ({ rows } = await db.query(
+      "select id, kind, title from executive.agent_memory_entries",
+    ));
+    assert.equal(rows.length, 1);
+    const entryId = rows[0].id;
+    await db.exec(`
+      update executive.agent_memory_entries
+         set title = 'Launch freeze starts 8 Nov', updated_at = now()
+       where id = '${entryId}';
+    `);
+    ({ rows } = await db.query(
+      "select title from executive.agent_memory_entries",
+    ));
+    assert.equal(rows[0].title, "Launch freeze starts 8 Nov");
+
+    // Admin (manage) can read too.
+    await actAs(db, "authenticated", ADMIN);
+    ({ rows } = await db.query("select id from executive.agent_memory_entries"));
+    assert.equal(rows.length, 1, "admin reads the deck");
+
+    // Deck insert rules: no filing under another user, no forging an
+    // agent-authored row, no agent_mcp via a member JWT.
+    await actAs(db, "authenticated", OWNER);
+    for (const [label, sql] of [
+      ["another user", `insert into executive.agent_memory_entries
+          (kind, title, created_by, created_via)
+        values ('fact', 'Forged', '${ADMIN}', 'owner_deck')`],
+      ["agent author", `insert into executive.agent_memory_entries
+          (kind, title, created_by_agent_id, created_via)
+        values ('fact', 'Forged', '${agentId}', 'agent_mcp')`],
+      ["agent_mcp via JWT", `insert into executive.agent_memory_entries
+          (kind, title, created_by, created_via)
+        values ('fact', 'Forged', '${OWNER}', 'agent_mcp')`],
+    ]) {
+      assert.ok(await isRejected(db, sql), `owner cannot insert as ${label}`);
+    }
+
+    // Researcher / viewer / outsider: no read, no write (manage-only,
+    // narrower than the knowledge base's member read).
+    for (const [label, uid] of [
+      ["researcher", RESEARCHER],
+      ["viewer", VIEWER],
+      ["outsider", OUTSIDER],
+    ]) {
+      await actAs(db, "authenticated", uid);
+      ({ rows } = await db.query("select id from executive.agent_memory_entries"));
+      assert.equal(rows.length, 0, `${label} cannot select memory entries`);
+      assert.ok(
+        await isRejected(
+          db,
+          `insert into executive.agent_memory_entries
+             (kind, title, created_by, created_via)
+           values ('fact', 'Smuggled', '${uid}', 'owner_deck')`,
+        ),
+        `${label} cannot insert a memory entry`,
+      );
+      // Update/delete match nothing under RLS rather than erroring.
+      await db.exec(
+        `update executive.agent_memory_entries set title = 'Hijacked' where id = '${entryId}'`,
+      );
+      await db.exec(
+        `delete from executive.agent_memory_entries where id = '${entryId}'`,
+      );
+    }
+    await actAs(db, "authenticated", OWNER);
+    ({ rows } = await db.query("select title from executive.agent_memory_entries"));
+    assert.deepEqual(
+      rows.map((r) => r.title),
+      ["Launch freeze starts 8 Nov"],
+      "non-manage update/delete touched nothing",
+    );
+
+    // Anonymous is denied outright.
+    await actAs(db, "anon");
+    assert.ok(
+      await isRejected(db, "select id from executive.agent_memory_entries"),
+      "anon cannot select memory entries",
+    );
+
+    // Service role (the Worker's path) inserts agent-authored rows and
+    // reads everything.
+    await actAs(db, "service_role");
+    await db.exec(`
+      insert into executive.agent_memory_entries
+        (kind, title, detail, created_by_agent_id, created_via)
+      values ('number', 'Trial conversion is 8.4%', 'Up from 6.1%.',
+              '${agentId}', 'agent_mcp');
+    `);
+    ({ rows } = await db.query(
+      "select created_via from executive.agent_memory_entries order by created_at",
+    ));
+    assert.deepEqual(rows.map((r) => r.created_via), ["owner_deck", "agent_mcp"]);
+
+    // Constraints reject malformed rows even for the service role.
+    for (const [label, sql] of [
+      ["bad kind", `insert into executive.agent_memory_entries
+          (kind, title, created_by_agent_id, created_via)
+        values ('rumor', 'Nope', '${agentId}', 'agent_mcp')`],
+      ["empty title", `insert into executive.agent_memory_entries
+          (kind, title, created_by_agent_id, created_via)
+        values ('fact', '', '${agentId}', 'agent_mcp')`],
+      ["overlong title", `insert into executive.agent_memory_entries
+          (kind, title, created_by_agent_id, created_via)
+        values ('fact', repeat('x', 301), '${agentId}', 'agent_mcp')`],
+      ["overlong detail", `insert into executive.agent_memory_entries
+          (kind, title, detail, created_by_agent_id, created_via)
+        values ('fact', 'Ok', repeat('x', 5001), '${agentId}', 'agent_mcp')`],
+      ["overlong source", `insert into executive.agent_memory_entries
+          (kind, title, source, created_by_agent_id, created_via)
+        values ('fact', 'Ok', repeat('x', 301), '${agentId}', 'agent_mcp')`],
+      ["both authors", `insert into executive.agent_memory_entries
+          (kind, title, created_by, created_by_agent_id, created_via)
+        values ('fact', 'Ok', '${OWNER}', '${agentId}', 'owner_deck')`],
+      ["no author", `insert into executive.agent_memory_entries
+          (kind, title, created_via)
+        values ('fact', 'Ok', 'owner_deck')`],
+      ["bad created_via", `insert into executive.agent_memory_entries
+          (kind, title, created_by, created_via)
+        values ('fact', 'Ok', '${OWNER}', 'carrier_pigeon')`],
+    ]) {
+      assert.ok(await isRejected(db, sql), `constraint rejects ${label}`);
+    }
+
+    // Owner delete (single + clear-all shape) works.
+    await actAs(db, "authenticated", OWNER);
+    await db.exec(
+      `delete from executive.agent_memory_entries where id = '${entryId}'`,
+    );
+    ({ rows } = await db.query("select id from executive.agent_memory_entries"));
+    assert.equal(rows.length, 1, "single delete removed only its row");
+    await db.exec(
+      "delete from executive.agent_memory_entries where id is not null",
+    );
+    ({ rows } = await db.query("select id from executive.agent_memory_entries"));
+    assert.equal(rows.length, 0, "clear-all empties the deck");
   },
 );

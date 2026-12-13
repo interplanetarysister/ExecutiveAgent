@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investor tour — Interplanetary Fund &amp; Executive Agent</title>
+<meta name="description" content="A short guided tour of Interplanetary Fund and the Executive Agent platform: what is live today, what is roadmap, and how to start a conversation.">
+<style>
+  :root{--bg:#0b0e13;--panel:rgba(20,25,34,.72);--panel2:#0f141c;--line:#232b38;--text:#e6ecf5;--dim:#8b98ac;--accent:#5b9dff;--good:#3fbf7f;--warn:#e0a13a}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(900px 500px at 80% -10%,#16283f 0,var(--bg) 55%);color:var(--text)}
+  header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  header a{color:var(--accent);font-size:13px;text-decoration:none}
+  h1{font-size:15px;margin:0} h1 span{color:var(--dim);font-weight:400}
+  main{padding:18px;max-width:860px;margin:0 auto;display:grid;gap:14px}
+  .eyebrow{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+  .hero h2{font-size:32px;line-height:1.12;margin:6px 0}
+  .hero h2 em{font-style:normal;color:var(--accent)}
+  .lede{color:var(--dim);max-width:62ch;margin:0}
+  .progressWrap{display:grid;gap:6px}
+  .progressMeta{display:flex;justify-content:space-between;font-size:13px;color:var(--dim)}
+  .progress{height:8px;border:1px solid var(--line);border-radius:999px;background:var(--panel2);overflow:hidden}
+  .progressBar{height:100%;width:0;background:var(--accent);border-radius:999px;transition:width .25s ease}
+  .stepNav{display:flex;gap:6px;flex-wrap:wrap}
+  .stepNav button{font-size:12px;padding:5px 10px;border-radius:999px}
+  .stepNav button[aria-current="step"]{border-color:var(--accent);color:var(--accent)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;backdrop-filter:blur(10px);display:grid;gap:12px}
+  .badge{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim);width:fit-content}
+  .badge.live{color:var(--good);border-color:#204a34}
+  .badge.roadmap{color:var(--warn);border-color:#4a3a18}
+  .card h3{font-size:26px;line-height:1.15;margin:0}
+  .card p{margin:0;color:var(--dim);max-width:64ch}
+  .card ul{margin:0;padding-left:20px;color:var(--dim);display:grid;gap:6px}
+  details.more{border-top:1px solid var(--line);padding-top:10px}
+  details.more>summary{cursor:pointer;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+  details.more p{margin-top:10px}
+  .controls{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  button{font:inherit;color:var(--text);background:#1b2431;border:1px solid var(--line);border-radius:7px;padding:9px 16px;cursor:pointer}
+  button.primary{background:var(--accent);color:#04101f;border-color:transparent;font-weight:600}
+  button.ghost{background:none;color:var(--dim)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button:focus-visible,a:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+  .cta{display:flex;gap:8px;flex-wrap:wrap}
+  .cta a{color:#04101f;background:var(--accent);font-weight:600;text-decoration:none;border-radius:7px;padding:9px 16px}
+  .cta a.secondary{background:none;color:var(--accent);border:1px solid var(--line)}
+  footer{max-width:860px;margin:0 auto;padding:0 18px 22px;color:var(--dim);font-size:13px}
+  @media(max-width:560px){.hero h2{font-size:26px}.card{padding:16px}.card h3{font-size:22px}.controls button{flex:1}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Michelle Rogers <span>Executive</span></h1>
+  <div style="display:flex;gap:14px;flex-wrap:wrap">
+    <a href="agent-memory-deck.html">Agent memory deck</a>
+    <a href="index.html">← Executive home</a>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="eyebrow">Guided tour · about two minutes</div>
+    <h2>Interplanetary Fund, <em>and the agent workforce behind it</em></h2>
+    <p class="lede">Eight short steps: what is live today, how the money flows, what is still roadmap, and how to start a conversation. Live and roadmap are labeled on every step — nothing here is dressed up as further along than it is.</p>
+  </section>
+
+  <div class="progressWrap">
+    <div class="progressMeta"><span id="stepCount"></span><span id="stepName"></span></div>
+    <div class="progress" role="progressbar" aria-label="Tour progress" aria-valuemin="1" id="progress"><div class="progressBar" id="progressBar"></div></div>
+    <nav class="stepNav" id="stepNav" aria-label="Tour steps"></nav>
+  </div>
+
+  <section class="card" id="stepCard" aria-live="polite"></section>
+
+  <div class="controls">
+    <button id="back" type="button">← Back</button>
+    <button id="restart" class="ghost" type="button">Restart tour</button>
+    <button id="next" class="primary" type="button">Next →</button>
+  </div>
+</main>
+
+<footer>This tour is general information about Interplanetary Fund and the Executive Agent platform, not an offer to sell securities or a promise of returns. Figures and status are stated as of December 2026; ask us for anything you want verified.</footer>
+
+<script>
+"use strict";
+// Investor guided tour. Static, verified-facts-only content: no external
+// calls, no fonts, rendered with textContent. Live-vs-roadmap is labeled
+// per step; traction, revenue and endorsement claims are deliberately
+// absent because there are none to report yet.
+const STEPS = [
+  {
+    name: "Welcome",
+    badge: "Overview", badgeClass: "",
+    headline: "Welcome — two products, one founder",
+    body: [
+      "Interplanetary Fund is a woman-owned, woman-developed, AI-powered fundraising and crowdfunding platform, founded by Michelle Rogers (Mikki) in Everett, Washington.",
+      "Alongside it sits the Executive Agent platform: a separate AI agent workforce that researches, files knowledge, and helps run the business. This tour covers both, honestly labeled.",
+    ],
+    points: ["Founder-led and built in the open", "Live product first, roadmap second", "Questions welcome at the end"],
+    more: "Mikki oversees product, architecture, AI integration, operations, security, and business development, and serves as the platform's super-admin. The Executive Agent platform runs on its own infrastructure, separate from the fundraising product.",
+  },
+  {
+    name: "The problem",
+    badge: "Why it exists", badgeClass: "",
+    headline: "Fundraising access is uneven — and fees are opaque",
+    body: [
+      "Small creators, community causes, and first-time founders often struggle to be discovered, to be trusted, and to understand what a platform will actually take from the money they raise.",
+      "Interplanetary Fund is built around the opposite defaults: approachable campaign tools, AI assistance, and fees stated plainly instead of buried.",
+    ],
+    points: ["Discovery and trust are the hard parts, not the donate button", "Creators deserve to see the full fee picture up front", "AI help lowers the barrier for first-time fundraisers"],
+    more: "The platform is designed mobile-first, because most supporters arrive on a phone. Wording across the product is kept deliberately simple, with detail one tap away rather than walls of text.",
+  },
+  {
+    name: "Live today",
+    badge: "Live now", badgeClass: "live",
+    headline: "Interplanetary Fund is live with real campaigns",
+    body: [
+      "The platform is live at interplanetaryfund.com and has carried real campaigns since November 2026. It is early and pre-revenue — that is stated plainly here rather than rounded up.",
+      "What exists today is a working fundraising product and the operational foundation under it: accounts, campaigns, and a founder shipping continuously.",
+    ],
+    points: ["Live at interplanetaryfund.com", "Real campaigns since November 2026", "Early stage, pre-revenue, founder-led"],
+    more: "There are no user counts, campaign totals, or revenue figures in this tour because none have been published. If you are evaluating seriously, ask — we would rather show current numbers directly than print stale ones.",
+  },
+  {
+    name: "How it works",
+    badge: "Live now", badgeClass: "live",
+    headline: "How a campaign flows — and where the fee sits",
+    body: [
+      "A creator launches a campaign, supporters give to it, and the creator withdraws the funds they raised.",
+      "The platform fee is 7%, applied when the creator withdraws — it is not added on top of a supporter's gift. Fee transparency is a product rule, not a marketing line: creators should never be surprised by what they receive.",
+    ],
+    points: ["Creator launches, supporters give, creator withdraws", "7% platform fee at withdrawal, creator-side", "Not added to the supporter's total"],
+    more: "Payment-processing costs are separate from the platform fee, and the product direction is to show every cost in the open. Additional rails, such as crypto donations through a licensed processor, are decided design — not live yet, and labeled roadmap when they appear in this tour.",
+  },
+  {
+    name: "Executive Agent",
+    badge: "Live now", badgeClass: "live",
+    headline: "The Executive Agent advantage: an AI workforce, already running",
+    body: [
+      "The Executive Agent platform is live on its own infrastructure: an agent registry, a Model Context Protocol (MCP) endpoint other tools can call, and agents that file researched knowledge and submissions end-to-end.",
+      "Its browser skill reads public pages directly within a hard daily budget, and files anything state-changing — sign-ins, submissions, payments — for owner approval first. A shared memory deck lets the owner store facts and decisions the agent can recall (rolling out now).",
+    ],
+    points: ["Agent registry + live MCP endpoint", "Research and knowledge filing by agents", "Browser work with budget caps and approval gates"],
+    more: "This is the operating leverage behind a one-person company: research, documentation, and follow-through run as agent work with audit trails, while consequential actions stay behind explicit human approval. The memory deck you can open from the header of this page is part of that system.",
+  },
+  {
+    name: "Business model",
+    badge: "Model", badgeClass: "",
+    headline: "The business model, in one screen",
+    body: [
+      "Today the model is the 7% withdrawal fee on funds creators raise — the platform earns when its creators succeed in raising and withdrawing money.",
+      "Planned additions, all roadmap until shipped, include virtual gifting during live streams and in the social feed, where supporters buy gifts for creators and the platform shares in each gift.",
+    ],
+    points: ["Now: 7% fee at creator withdrawal", "Roadmap: virtual gifting with a platform share", "No advertising model, no selling supporter data"],
+    more: "Gifting is designed so buyers know they are buying a gift — with the split shown up front — rather than believing the full amount passes through. That transparency rule applies to every revenue line, present and planned.",
+  },
+  {
+    name: "Roadmap",
+    badge: "Roadmap", badgeClass: "roadmap",
+    headline: "Roadmap — clearly not live yet",
+    body: [
+      "Everything on this step is planned or in progress, not shipped: virtual gifting and a ranked social feed, crypto donations through a licensed processor that converts and settles in USD, and a larger specialist agent workforce.",
+      "Growth work runs in parallel — grants, startup programs, partnerships, and sponsorships are actively researched and pursued by the agent workforce, with attempts logged.",
+    ],
+    points: ["Virtual gifting + social feed ranking", "Crypto donations via licensed processor only", "More specialist agents, more partnerships"],
+    more: "Roadmap items ship when they are verified working, not when they are announced. If a date matters to your decision, ask for the current state of that specific item rather than relying on this page.",
+  },
+  {
+    name: "Ways to engage",
+    badge: "Next step", badgeClass: "",
+    headline: "Start a conversation",
+    body: [
+      "If this is interesting, the next step is a conversation — about investing, partnering, sponsoring, or piloting a campaign. This tour is information, not an offering, and nothing here promises returns.",
+      "Reach the founder at support@interplanetaryfund.com, explore the live platform, or look around the Executive home and memory deck linked above.",
+    ],
+    points: ["Invest, partner, sponsor, or pilot — as a conversation first", "Direct line to the founder", "Live product open for inspection"],
+    more: "Bring hard questions. Current numbers, entity details, and anything this tour deliberately left out are available directly, so you are evaluating verified facts rather than a pitch page.",
+    cta: true,
+  },
+];
+
+let index = 0;
+const $ = (id) => document.getElementById(id);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function renderNav() {
+  const nav = $("stepNav");
+  nav.replaceChildren();
+  STEPS.forEach((step, i) => {
+    const button = el("button", "", `${i + 1}. ${step.name}`);
+    button.type = "button";
+    if (i === index) button.setAttribute("aria-current", "step");
+    button.addEventListener("click", () => { index = i; render(); });
+    nav.append(button);
+  });
+}
+
+function render() {
+  const step = STEPS[index];
+  $("stepCount").textContent = `Step ${index + 1} of ${STEPS.length}`;
+  $("stepName").textContent = step.name;
+  $("progressBar").style.width = `${((index + 1) / STEPS.length) * 100}%`;
+  $("progress").setAttribute("aria-valuemax", String(STEPS.length));
+  $("progress").setAttribute("aria-valuenow", String(index + 1));
+  $("back").disabled = index === 0;
+  $("next").disabled = index === STEPS.length - 1;
+  $("next").textContent = index === STEPS.length - 2 ? "Finish →" : "Next →";
+  renderNav();
+
+  const card = $("stepCard");
+  card.replaceChildren();
+  card.append(el("span", "badge " + step.badgeClass, step.badge));
+  card.append(el("h3", "", step.headline));
+  for (const paragraph of step.body) card.append(el("p", "", paragraph));
+  const list = el("ul");
+  for (const point of step.points) list.append(el("li", "", point));
+  card.append(list);
+
+  const more = el("details", "more");
+  more.append(el("summary", "", "More detail"));
+  more.append(el("p", "", step.more));
+  card.append(more);
+
+  if (step.cta) {
+    const cta = el("div", "cta");
+    const mail = el("a", "", "Email support@interplanetaryfund.com");
+    mail.href = "mailto:support@interplanetaryfund.com";
+    const site = el("a", "secondary", "Visit interplanetaryfund.com");
+    site.href = "https://interplanetaryfund.com";
+    const home = el("a", "secondary", "Executive home");
+    home.href = "index.html";
+    cta.append(mail, site, home);
+    card.append(cta);
+  }
+}
+
+$("back").addEventListener("click", () => { if (index > 0) { index--; render(); } });
+$("next").addEventListener("click", () => { if (index < STEPS.length - 1) { index++; render(); } });
+$("restart").addEventListener("click", () => { index = 0; render(); });
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowRight") $("next").click();
+  else if (event.key === "ArrowLeft") $("back").click();
+  else if (event.key === "Home") { index = 0; render(); }
+  else if (event.key === "End") { index = STEPS.length - 1; render(); }
+});
+
+let touchX = null;
+document.addEventListener("touchstart", (event) => { touchX = event.changedTouches[0].clientX; }, { passive: true });
+document.addEventListener("touchend", (event) => {
+  if (touchX === null) return;
+  const delta = event.changedTouches[0].clientX - touchX;
+  touchX = null;
+  if (delta < -48) $("next").click();
+  else if (delta > 48) $("back").click();
+}, { passive: true });
+
+render();
+</script>
+</body>
+</html>

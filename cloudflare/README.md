@@ -71,12 +71,21 @@ were verified live 2026-12-01 with a `browser_read` /
 | `POST /v1/agent/knowledge` | Agent bearer key (same ladder as `/v1/agent/research`) | Autonomous knowledge entry: the agent files a researched finding herself — `executive.sources` (deduplicated by URL) + `executive.knowledge` + `public.executive_research` (deduplicated by `source_url`) + an audit row. Recorded as verified ONLY when the payload claims `source-checked` AND carries a `source_url`; otherwise filed unverified. Standing brief: `executiveagent/docs/AGENT_KNOWLEDGE_ENTRY.md` |
 | `POST /v1/verify` | Member JWT (owner/admin, same gate as documents) | Verifier: scores an entry's sources (source_quality, corroboration, recency, claim_support), writes a `verifications` row, updates the entry's trust score/status and per-source `check_status`. Runs under the member's own JWT, so RLS applies |
 | `POST /v1/judge` | Member JWT (owner/admin) | Judge: scores a submission against its category's criteria into a draft `judgments` row. A proposed criterion change files a `criteria_change_requests` row — the judge never edits a criterion |
-| `POST /v1/chat` | Member JWT (owner/admin) | Chat proxy: a member chats with a chat-configured registry agent; the Worker calls Workers AI with the agent's system prompt, model, temperature, max_tokens, and max_messages history cap |
+| `POST /v1/chat` | Member JWT (owner/admin) | Chat proxy: a member chats with a chat-configured registry agent; the Worker calls Workers AI with the agent's system prompt, model, temperature, max_tokens, and max_messages history cap. The 20 most recent agent memory deck entries are prepended as system context under the caller's JWT, failing soft (chat unchanged) if the memory table is unavailable |
 | `POST /v1/agent/browser-read` | Agent bearer key (same ladder as `/v1/agent/research`) + `browser_direct` capability | Direct browser read: the Worker opens a public page through the Browser Run `BROWSER` binding and returns it as Markdown. Public pages only, no sign-in. Counts against the shared 480-browser-seconds-per-UTC-day budget; 429 when spent |
 | `POST /v1/agent/browser-screenshot` | Agent bearer key + `browser_direct` capability | Direct browser screenshot: captures a public page as a PNG, stored in R2 under `browser-screenshots/<task-id>.png`. Same daily budget as `browser-read` |
 | `POST /v1/agent/browser-request` | Agent bearer key + `browser_request` capability | File a browser task for the owner to run in a full browser (signed-in sessions, clicking, typing, forms, downloads). State-changing work is flagged `needs_owner_approval` and must not run until the owner says so |
 | `POST /v1/agent/browser-task-status` | Agent bearer key (own tasks only) | Poll one browser task: `pending`, `running`, `done` (with `result_text` / `result_summary`), `failed` (with `error`) |
 | `POST /v1/browser-tasks/complete` | Member JWT (owner/admin) | Complete a requested browser task with its result. Only `kind: "request"` tasks; direct tasks are completed by the Worker itself |
+| `POST /v1/agent/memory` | Agent bearer key + `memory` capability | Add one entry to the shared agent memory deck (`executive.agent_memory_entries`): kind (`fact`/`number`/`decision`/`person`/`quote`/`idea`), title, optional detail/source; stored agent-authored (`created_via='agent_mcp'`) with an `add_memory_entry` audit row. Source-only until migration step 22 is applied live and the Worker redeployed |
+| `POST /v1/agent/memory/list` | Agent bearer key + `memory` capability | List memory deck entries, newest first; optional `kind` filter, `limit` clamped 1–100 (default 50) |
+| `POST /v1/agent/memory/search` | Agent bearer key + `memory` capability | Substring search across entry title/detail/source, newest first; optional `kind`/`limit`. Query syntax characters are stripped, so the query can never inject PostgREST filters |
+
+Agents can add, list, and search memory entries but never update or
+delete them; the owner manages entries in `docs/agent-memory-deck.html`
+under her own JWT (RLS manage-only). `docs/investor-tour.html` is the
+static guided tour linked from the console and deck headers; it makes
+no Worker or database calls.
 
 Verifier and judge use the Workers AI binding when present and fall back
 to deterministic heuristics (recorded as model `heuristic-fallback`)
@@ -90,7 +99,7 @@ this repo, never in chat.
 
 | Name | Kind | Notes |
 |---|---|---|
-| `SUPABASE_SERVICE_ROLE_KEY` | Worker secret | Supabase service-role key for project `bimmfmydbmooarobilsq`. Used ONLY by the agent filing routes `POST /v1/agent/research` and `POST /v1/agent/knowledge` (agents hold no user JWT). Name in code: `SERVICE_KEY_ENV` in both Worker copies |
+| `SUPABASE_SERVICE_ROLE_KEY` | Worker secret | Supabase service-role key for project `bimmfmydbmooarobilsq`. Used ONLY by the agent routes `POST /v1/agent/research`, `POST /v1/agent/knowledge`, the browser-skill routes, and the memory routes `POST /v1/agent/memory[/list|/search]` (agents hold no user JWT). Name in code: `SERVICE_KEY_ENV` in both Worker copies |
 | `AI` | Workers AI binding | Declared in `executiveagent/wrangler.jsonc` (`"ai": {"binding": "AI"}`). Free allocation; features degrade to heuristics when unavailable |
 | `SUPABASE_PUBLISHABLE_KEY` | Worker secret/var | Already required by the document API; also used as the apikey for member-JWT REST calls |
 | `EXECUTIVE_OWNER_EMAILS` | Worker secret/var | Already required; gates the member-JWT routes |

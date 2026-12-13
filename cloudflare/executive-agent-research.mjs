@@ -1,7 +1,7 @@
 /**
  * Michelle Rogers Executive - private R2 document API plus the Phase 2
  * Veritas Nexus feature routes (agent submissions, agent knowledge entry,
- * verifier, judge, chat).
+ * agent memory deck, verifier, judge, chat).
  * Supabase Auth validates confirmed owner email addresses for the document
  * API and the console-triggered routes. The agent submission route instead
  * authenticates registered agents by bearer key and writes through the
@@ -362,6 +362,135 @@ async function agentKnowledge(request, env) {
   const countRes = await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: now } });
 
   return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.data ?? null, counters_updated: countRes.ok, counters_status: countRes.status }, 201);
+}
+
+// --- Agent memory deck (POST /v1/agent/memory[/list|/search]) --------------
+// The shared memory behind docs/agent-memory-deck.html: facts, numbers,
+// decisions, people, quotes and ideas in executive.agent_memory_entries.
+// The owner manages entries from the deck under her own JWT (RLS is
+// manage-only); a memory-capable agent adds and recalls them here through
+// the service role. The capability flag IS a server-enforced gate (unlike
+// the step-21 skill registry flags): no capabilities.memory, no memory.
+// Agents may add, list and search — never update or delete; correcting or
+// removing an entry is the owner's call in the deck.
+const MEMORY_KINDS = new Set(["fact", "number", "decision", "person", "quote", "idea"]);
+const MEMORY_SELECT = "id,kind,title,detail,source,created_by,created_by_agent_id,created_via,created_at,updated_at";
+
+function memoryCapable(agent) {
+  const caps = agent && agent.capabilities && typeof agent.capabilities === "object" ? agent.capabilities : {};
+  return caps.memory === true;
+}
+
+async function memoryPreamble(request, env) {
+  const auth = await authenticateAgent(request, env);
+  if (auth.error) return { error: auth.error };
+  if (!memoryCapable(auth.agent)) return { error: json({ error: "Agent does not have the memory capability" }, 403) };
+  const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
+  if (parsed.error) return { error: parsed.error };
+  const p = parsed.value;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return { error: json({ error: "Payload must be a JSON object" }, 400) };
+  return { agent: auth.agent, p };
+}
+
+// Optional kind filter shared by list/search: returns the normalized kind,
+// null when absent, or undefined when present-but-invalid.
+function memoryKind(p) {
+  if (p.kind == null) return null;
+  if (typeof p.kind !== "string") return undefined;
+  const kind = p.kind.trim().toLowerCase();
+  return MEMORY_KINDS.has(kind) ? kind : undefined;
+}
+
+function memoryLimit(p) {
+  if (p.limit == null) return 50;
+  const n = Number(p.limit);
+  if (!Number.isFinite(n)) return 50;
+  return Math.min(100, Math.max(1, Math.trunc(n)));
+}
+
+async function agentMemoryAdd(request, env) {
+  const pre = await memoryPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { agent, p } = pre;
+  const bad = (msg) => json({ error: msg }, 400);
+  const kind = memoryKind(p);
+  if (!kind) return bad("kind must be one of fact, number, decision, person, quote, idea");
+  if (!isStr(p.title, 300) || !p.title.trim()) return bad("title is required");
+  if (p.detail != null && !isStr(p.detail, 5000)) return bad("detail is too long");
+  if (p.source != null && !isStr(p.source, 300)) return bad("source is too long");
+
+  const res = await serviceRest(env, { table: "agent_memory_entries", method: "POST", body: {
+    kind, title: p.title.trim(), detail: p.detail ?? "",
+    source: p.source?.trim() || null,
+    created_by: null, created_by_agent_id: agent.id, created_via: "agent_mcp",
+  } });
+  if (!res.ok || !Array.isArray(res.data) || !res.data[0]) return json({ error: "Could not store the memory entry" }, 502);
+  const entry = res.data[0];
+  // Best-effort audit, never silent (same rule as agentKnowledge).
+  const auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
+    actor: agent.name, action: "add_memory_entry", target: entry.title,
+    target_type: "agent_memory_entry", target_id: entry.id, result: "ok",
+    detail: { kind, via: "/v1/agent/memory" },
+  } });
+  return json({ entry, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.data ?? null }, 201);
+}
+
+async function agentMemoryList(request, env) {
+  const pre = await memoryPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { p } = pre;
+  const kind = memoryKind(p);
+  if (kind === undefined) return json({ error: "kind must be one of fact, number, decision, person, quote, idea" }, 400);
+  let query = "select=" + MEMORY_SELECT + "&order=created_at.desc&limit=" + memoryLimit(p);
+  if (kind) query += "&kind=" + eq(kind);
+  const res = await serviceRest(env, { table: "agent_memory_entries", query });
+  if (!res.ok) return json({ error: "Could not list memory entries" }, 502);
+  const entries = Array.isArray(res.data) ? res.data : [];
+  return json({ entries, count: entries.length });
+}
+
+async function agentMemorySearch(request, env) {
+  const pre = await memoryPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { p } = pre;
+  const bad = (msg) => json({ error: msg }, 400);
+  if (!isStr(p.query, 200) || !p.query.trim()) return bad("query is required");
+  const kind = memoryKind(p);
+  if (kind === undefined) return bad("kind must be one of fact, number, decision, person, quote, idea");
+  // Strip PostgREST or=() syntax and ilike wildcards so the query can only
+  // ever be a literal substring search, never filter injection.
+  const cleaned = p.query.replace(/[,()*%_\\]/g, "").trim();
+  if (!cleaned) return bad("query has no searchable characters");
+  const pattern = encodeURIComponent(cleaned);
+  let query = "select=" + MEMORY_SELECT + "&order=created_at.desc&limit=" + memoryLimit(p)
+    + "&or=(title.ilike.*" + pattern + "*,detail.ilike.*" + pattern + "*,source.ilike.*" + pattern + "*)";
+  if (kind) query += "&kind=" + eq(kind);
+  const res = await serviceRest(env, { table: "agent_memory_entries", query });
+  if (!res.ok) return json({ error: "Could not search memory entries" }, 502);
+  const entries = Array.isArray(res.data) ? res.data : [];
+  return json({ entries, count: entries.length, query: cleaned });
+}
+
+// Recent memory as chat system context, so a console chat can recall what
+// the deck holds. Reads under the caller's own JWT (RLS manage-only, and
+// chat already requires owner/admin). Fails soft: any error — including
+// the table not existing yet before migration step 22 is applied —
+// returns null and chat proceeds exactly as before.
+async function memoryRecallContext(env, token) {
+  try {
+    const res = await memberRest(env, token, { table: "agent_memory_entries",
+      query: "select=kind,title,detail,source,created_at&order=created_at.desc&limit=20" });
+    if (!res.ok || !Array.isArray(res.data) || !res.data.length) return null;
+    const lines = res.data.map(e => {
+      const date = typeof e.created_at === "string" ? e.created_at.slice(0, 10) : "";
+      const detail = typeof e.detail === "string" && e.detail ? " — " + e.detail.slice(0, 500) : "";
+      const source = e.source ? " (source: " + e.source + ")" : "";
+      return "- [" + e.kind + (date ? " · " + date : "") + "] " + e.title + detail + source;
+    });
+    return "Agent memory deck — the most recent entries the owner and agents have stored for recall. "
+      + "Use them when relevant and say they come from the memory deck; they are stored notes, not verified facts.\n"
+      + lines.join("\n");
+  } catch { return null; }
 }
 
 // --- Browser skill (direct reads + owner-run requests) ---------------------
@@ -815,9 +944,10 @@ async function agentChat(request, env, token) {
   const maxMessages = Math.min(100, Math.max(2, Number(agent.max_messages) || 20));
   const history = messages.slice(-(maxMessages - 1)).map(m => ({ role: m.role, content: m.content }));
   const model = workersAiModel(agent.model);
+  const memory = await memoryRecallContext(env, token);
   let result;
   try {
-    result = await env.AI.run(model, { messages: [{ role: "system", content: agent.system_prompt }, ...history], temperature: Number(agent.temperature ?? 0.7), max_tokens: Number(agent.max_tokens ?? 4096) });
+    result = await env.AI.run(model, { messages: [{ role: "system", content: agent.system_prompt }, ...(memory ? [{ role: "system", content: memory }] : []), ...history], temperature: Number(agent.temperature ?? 0.7), max_tokens: Number(agent.max_tokens ?? 4096) });
   } catch (e) { return json({ error: "The AI service could not be reached", detail: String(e?.message || e) }, 502); }
   const reply = typeof result === "string" ? result : result?.response;
   if (typeof reply !== "string") return json({ error: "The AI service returned no reply" }, 502);
@@ -848,6 +978,9 @@ const MCP_TOOLS = [
   { name: "request_browser", auth: "agent", description: "Ask the owner to run a browser task in a full browser: signed-in sessions, clicking, typing, forms, downloads. State-changing work (sign in, submit, pay, post, publish, delete) is flagged for owner approval first. Poll browser_task_status for the result.", inputSchema: { type: "object", properties: { url: { type: "string" }, goal: { type: "string" }, steps: { type: "array", items: { type: "string" } } }, required: ["goal"] } },
   { name: "browser_task_status", auth: "agent", description: "Check the status and result of one of your browser tasks (direct or requested).", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"] } },
   { name: "complete_browser_task", auth: "owner", description: "Complete a requested browser task with its result (POST /v1/browser-tasks/complete). Only requested tasks can be completed this way.", inputSchema: { type: "object", properties: { task_id: { type: "string" }, status: { type: "string", enum: ["done", "failed"] }, result_text: { type: "string" }, result_summary: { type: "string" }, error: { type: "string" } }, required: ["task_id", "status"] } },
+  { name: "add_memory_entry", auth: "agent", description: "Store one entry in the shared agent memory deck (POST /v1/agent/memory): a fact, number, decision, person, quote or idea the owner or an agent should be able to recall later. Requires the memory capability. Entries can be added but never edited or deleted by an agent; the owner manages them in the deck.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, title: { type: "string" }, detail: { type: "string" }, source: { type: "string" } }, required: ["kind", "title"] } },
+  { name: "list_memory_entries", auth: "agent", description: "List shared agent memory deck entries, newest first (POST /v1/agent/memory/list). Optional kind filter and limit (1-100, default 50). Requires the memory capability.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
+  { name: "search_memory_entries", auth: "agent", description: "Search shared agent memory deck entries by substring across title, detail and source, newest first (POST /v1/agent/memory/search). Optional kind filter and limit (1-100, default 50). Requires the memory capability.", inputSchema: { type: "object", properties: { query: { type: "string" }, kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, limit: { type: "integer", minimum: 1, maximum: 100 } }, required: ["query"] } },
 ];
 
 const mcpJson = (body, status = 200) => json(body, status);
@@ -911,7 +1044,7 @@ async function handleMcp(request, env) {
   if (body.method === "initialize") {
     const requested = body.params?.protocolVersion;
     const protocolVersion = typeof requested === "string" && requested ? requested : MCP_PROTOCOL_VERSION;
-    return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents. Browser tools: agent keys read public pages directly (browser_read, browser_screenshot) within a shared daily budget, request full-browser work (request_browser) and poll it (browser_task_status); the owner completes requests (complete_browser_task). Knowledge disciplines: the agent researches and files under five skills defined in executiveagent/skills/<name>/SKILL.md — business-law, economics, investing, psychology, and social-engineering (ethical stakeholder engagement only) — filed only through file_knowledge and submit_research, never by inventing a tool." } });
+    return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents. Browser tools: agent keys read public pages directly (browser_read, browser_screenshot) within a shared daily budget, request full-browser work (request_browser) and poll it (browser_task_status); the owner completes requests (complete_browser_task). Knowledge disciplines: the agent researches and files under five skills defined in executiveagent/skills/<name>/SKILL.md — business-law, economics, investing, psychology, and social-engineering (ethical stakeholder engagement only) — filed only through file_knowledge and submit_research, never by inventing a tool. Memory deck: a memory-capable agent stores and recalls shared entries (fact, number, decision, person, quote, idea) with add_memory_entry, list_memory_entries and search_memory_entries; entries are add-only for agents — the owner edits and deletes them in the deck." } });
   }
   if (body.method === "ping") return mcpJson({ jsonrpc: "2.0", id, result: {} });
   if (body.method === "tools/list" || body.method === "tools/call") {
@@ -941,6 +1074,9 @@ async function handleMcp(request, env) {
     else if (params.name === "request_browser") response = await browserRequest(mcpInnerRequest(request, args), env);
     else if (params.name === "browser_task_status") response = await browserTaskStatus(mcpInnerRequest(request, args), env);
     else if (params.name === "complete_browser_task") response = await completeBrowserTask(mcpInnerRequest(request, args), env, auth.token);
+    else if (params.name === "add_memory_entry") response = await agentMemoryAdd(mcpInnerRequest(request, args), env);
+    else if (params.name === "list_memory_entries") response = await agentMemoryList(mcpInnerRequest(request, args), env);
+    else if (params.name === "search_memory_entries") response = await agentMemorySearch(mcpInnerRequest(request, args), env);
     const result = await mcpCallResult(response);
     return mcpJson({ jsonrpc: "2.0", id, result });
   }
@@ -975,6 +1111,18 @@ async function handle(request, env) {
     if (url.pathname === "/v1/agent/browser-task-status") {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);
       return browserTaskStatus(request, env);
+    }
+    if (url.pathname === "/v1/agent/memory") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return agentMemoryAdd(request, env);
+    }
+    if (url.pathname === "/v1/agent/memory/list") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return agentMemoryList(request, env);
+    }
+    if (url.pathname === "/v1/agent/memory/search") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return agentMemorySearch(request, env);
     }
     if (url.pathname === "/v1/browser-tasks/complete") {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);

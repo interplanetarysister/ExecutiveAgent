@@ -248,6 +248,39 @@ which applies exactly this manifest.
 - **Prerequisites:** Requires the foundation migration (step 2, for `public.executive_skills`) and the registration row (step 15). The migration fails rather than silently flagging nobody if the agent row is absent.
 - **Header status:** Source-only; NOT applied to the live project. Apply only with the owner's explicit go-ahead. The `SKILL.md` files are loadable from the repository regardless.
 
+### 22. `supabase/migrations/20261212_agent_memory_entries.sql`
+
+- **Purpose:** Creates `executive.agent_memory_entries` — the shared
+  agent memory deck behind `docs/agent-memory-deck.html` and the
+  Worker memory tools (`add_memory_entry`, `list_memory_entries`,
+  `search_memory_entries`; REST `POST /v1/agent/memory`,
+  `/v1/agent/memory/list`, `/v1/agent/memory/search`). Entries are
+  kind-tagged (`fact`, `number`, `decision`, `person`, `quote`,
+  `idea`) with exactly one author: the owner via the deck
+  (`created_by`, `created_via='owner_deck'`) or an agent via the
+  Worker (`created_by_agent_id`, `created_via='agent_mcp'`). RLS is
+  manage-only for members (active owner/admin via
+  `public.executive_can('manage')`), deck inserts must be the caller's
+  own rows, and `service_role` has full access for the Worker. Also
+  merges `capabilities.memory = true` into the "Michelle Rogers —
+  Executive Agent" row — a Worker-enforced gate, unlike the step-21
+  registry flags. `executive.knowledge` was deliberately not reused:
+  its department/topic/verification semantics and broader member RLS
+  do not fit owner-and-agent memory.
+- **Prerequisites:** Requires the core schema (step 1, for
+  `executive.agents` and `executive.audit_log`), the foundation
+  migration (step 2, for `public.executive_can()`), the audit-log
+  target columns (step 4; its audit insert names them), and the
+  registration row (step 15). The migration fails rather than
+  silently flagging nobody if the agent row is absent.
+- **Header status:** Applied live 2026-12-12 with the owner's
+  explicit go-ahead (step 22 applied on its own; step 21 remains
+  unapplied). Verified after apply: table present, RLS on, 5
+  policies, anon has no select privilege, and
+  `capabilities.memory = true` on the Executive Agent row. The deck
+  page uses the table directly; the Worker memory routes/tools and
+  chat recall additionally need the Worker redeploy to go live.
+
 
 ## DO NOT APPLY
 
@@ -270,7 +303,7 @@ which applies exactly this manifest.
   database, conditioned on Supabase verified email identity and an
   owner-only allowlist. Do not put owner addresses or API secrets in this
   public repository.
-- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–14, 16, 17, 18, 19, and 20 are recorded applied live; step 4 is source-only by design — a no-op wherever the reconcile migration has already run — and step 15's file as a whole is source-only although its agent row was verified live 2026-11-30, per that step's note. Step 21 is source-only; NOT applied live. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
+- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–14, 16, 17, 18, 19, and 20 are recorded applied live; step 4 is source-only by design — a no-op wherever the reconcile migration has already run — and step 15's file as a whole is source-only although its agent row was verified live 2026-11-30, per that step's note. Step 21 is source-only; NOT applied live. Step 22 was applied live 2026-12-12 (see its entry). Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
 - **Known manifest drift (2026-12-01):** `supabase/migrations/20261127_executive_opportunities_next_action.sql` exists on disk but is in no manifest — neither this file, `supabase/rebuild.sh`, nor `tests/helpers/pglite.mjs` lists it — and its header does not state a live-applied status. It was not added here because its live status could not be verified from the repo; reconcile it separately before relying on the manifest as a complete rebuild order.
 - **Both migration directories are canonical and preserved.** New
   migrations go in the root `supabase/migrations/` directory.
