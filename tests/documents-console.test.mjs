@@ -41,7 +41,7 @@ test("documents: no native confirm/alert in the document handlers", () => {
 test("documents: delete is a two-step in-page confirm with status reporting", () => {
   assert.match(documentsFn, /confirm delete\?/);
   assert.match(documentsFn, /method: "DELETE"/);
-  assert.match(documentsFn, /note\(status, "Deleted " \+ o\.name/);
+  assert.match(documentsFn, /documentsFlash = "Deleted " \+ o\.name/);
   assert.match(documentsFn, /note\(status, "Could not delete " \+ o\.name/);
 });
 
@@ -57,4 +57,12 @@ test("documents: download/delete/upload handlers catch and surface errors", () =
   assert.ok(catches.length >= 3, `expected >=3 catch blocks, got ${catches.length}`);
   assert.match(documentsFn, /note\(status, "Could not upload " \+ f\.name/);
   assert.match(documentsFn, /note\(status, "Could not download " \+ o\.name/);
+});
+
+test("documents: delete/upload success survives the re-render via one-shot flash", () => {
+  // render() clears #app synchronously, so note() before render() is unseen.
+  assert.match(index, /let documentsFlash = "";/);
+  assert.match(documentsFn, /text: documentsFlash/);
+  assert.match(documentsFn, /documentsFlash = "Uploaded " \+ f\.name/);
+  assert.doesNotMatch(documentsFn, /note\(status, "(Deleted|Uploaded) "/);
 });

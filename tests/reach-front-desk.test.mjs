@@ -154,3 +154,11 @@ test("identity: missing role falls back to the name's leading token", () => {
   assert.equal(agentKey(agent("d", " discover ", "prompt", null)), "DISCOVER");
   assert.equal(chatAgentLabel(agent("r", "REACH — IFund Front Door Agent", "prompt", null)), REACH_CHAT_LABEL);
 });
+
+test("reach: chat-off agents (is_active false) stay out of the picker", () => {
+  const off = { ...live("off", "ECHO — IFund Communications Agent", "echo"), is_active: false };
+  const on = { ...LIVE_ECHO, is_active: true };
+  const legacy = live("legacy", "FORGE — IFund Growth Agent", "forge"); // no is_active field
+  const ordered = orderChatAgents([off, on, legacy, LIVE_REACH]);
+  assert.deepEqual(ordered.map((a) => a.id), ["reach", "echo", "legacy"]);
+});

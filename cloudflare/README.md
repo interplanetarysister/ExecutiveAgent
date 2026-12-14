@@ -14,8 +14,9 @@ A second copy exists at:
 
 ## What a deploy actually ships
 
-The only wrangler config in this repository is
-`executiveagent/wrangler.jsonc`, and it sets:
+The wrangler config for this Worker is
+`executiveagent/wrangler.jsonc` (the deadline monitor has its own,
+`cloudflare/wrangler.deadline-monitor.jsonc` — see below), and it sets:
 
 ```jsonc
 "main": "src/research-worker.mjs"
@@ -120,4 +121,9 @@ a receipt in `executive.scheduler_runs`. Its redeploy route is recorded
 in `cloudflare/wrangler.deadline-monitor.jsonc` (added 2026-12-13; the
 Worker was already running healthily without a repo config). Its
 secrets (`EXECUTIVE_SCHEDULER_TOKEN`, `SUPABASE_PUBLISHABLE_KEY`) live
-only on the Worker. Never deploy it to the iFund account.
+only on the Worker. Never deploy it to the iFund account. Do not
+redeploy it from that config as-is: the deployed Worker carries a
+config key the repo config does not declare, and a naive redeploy
+would drop it and break the monitor (drift audited 2026-12-14,
+accept-as-is pending the owner; capture/declare the full deployed
+config first).

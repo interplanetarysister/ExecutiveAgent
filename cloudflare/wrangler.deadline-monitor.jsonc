@@ -2,7 +2,11 @@
 // Added 2026-12-13: the Worker was healthy (30-minute cron, receipts in
 // executive.scheduler_runs) but had no config in this repo, so there was
 // no recorded way to redeploy it. This file records that route; adding
-// it changed nothing live. Do not redeploy casually — the running
+// it changed nothing live. Do NOT redeploy from this file as-is: the
+// deployed Worker carries a config key this file does not declare, and
+// a naive redeploy would drop it and break the monitor (drift audited
+// 2026-12-14, cosmetic/provenance only, accept-as-is pending the owner).
+// Capture and declare the full deployed config first — the running
 // Worker is the known-good one.
 //
 // Secrets (set on the Worker, never in this repo):
