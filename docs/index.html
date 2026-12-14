@@ -814,8 +814,13 @@ async function executiveDocumentRequest(path, init = {}) {
   });
 }
 
+// One-shot status carried across the render("documents") re-render after a
+// successful delete/upload; render() clears #app synchronously, so a note()
+// on the old status node would never be seen.
+let documentsFlash = "";
 async function documents(app) {
-  const status = el("div", { class: "muted", text: "" });
+  const status = el("div", { class: "muted", text: documentsFlash });
+  documentsFlash = "";
   const box = card("Private documents (Cloudflare R2)", [
     el("div", { class: "muted", text: "Stored in the researched-knowledge bucket through the executive-agent-research Worker. Each member sees only their own documents." }),
     el("div", { class: "row", style: "margin-top:10px" }, [
@@ -883,7 +888,7 @@ async function documents(app) {
           armed = false;
           return;
         }
-        note(status, "Deleted " + o.name + ".");
+        documentsFlash = "Deleted " + o.name + ".";
         render("documents");
       } catch (e) {
         note(status, "Could not delete " + o.name + ": " + e.message, "err");
@@ -903,7 +908,7 @@ async function documents(app) {
       const rr = await call("/v1/documents/" + encodeURIComponent(f.name), { method: "PUT", headers: { "content-type": f.type || "text/plain" }, body: f });
       const jj = await rr.json().catch(() => ({}));
       if (!rr.ok) { note(status, jj.error || ("Upload failed: HTTP " + rr.status), "err"); return; }
-      note(status, "Uploaded " + f.name + ".");
+      documentsFlash = "Uploaded " + f.name + ".";
       render("documents");
     } catch (err) {
       note(status, "Could not upload " + f.name + ": " + err.message, "err");
@@ -1057,7 +1062,9 @@ const registryAgentLabel = (agent) =>
   agentKey(agent) === "DISCOVER" ? DISCOVER_REGISTRY_LABEL : agent?.name;
 const orderChatAgents = (agentsList) =>
   (agentsList || [])
-    .filter((a) => a.system_prompt && agentKey(a) !== "DISCOVER")
+    // Chat-off agents (is_active === false) are refused by the Worker
+    // with 403, so offering them in the picker only produces an error.
+    .filter((a) => a.system_prompt && a.is_active !== false && agentKey(a) !== "DISCOVER")
     .slice()
     .sort((a, b) => (agentKey(b) === "REACH") - (agentKey(a) === "REACH"));
 /* reach-front-desk:end */
