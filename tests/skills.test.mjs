@@ -149,3 +149,15 @@ test("the registry migration registers all five knowledge skills and flags the a
   assert.ok(manifest.includes("20261201_register_executive_agent_skills.sql"), "MIGRATIONS.md has the skills entry");
   assert.ok(existsSync(`${repoRoot}supabase/migrations/20261201_register_executive_agent_skills.sql`), "migration file exists");
 });
+
+test("the browser skill is registered as the sixth registry row (step 25)", () => {
+  const migration = read("supabase/migrations/20261215_register_browser_skill.sql");
+  assert.ok(migration.includes("('browser'"), "migration registers browser");
+  assert.ok(migration.includes("'executiveagent/skills/browser/SKILL.md'"), "migration storage_key points at browser/SKILL.md");
+  assert.ok(migration.includes('"browser_direct": true'), "migration flags browser_direct");
+  assert.ok(migration.includes('"browser_request": true'), "migration flags browser_request");
+  assert.ok(migration.includes("on conflict (slug)"), "migration is re-runnable");
+  const manifest = read("supabase/MIGRATIONS.md");
+  assert.ok(manifest.includes("20261215_register_browser_skill.sql"), "MIGRATIONS.md has the browser-skill entry");
+  assert.ok(existsSync(`${repoRoot}supabase/migrations/20261215_register_browser_skill.sql`), "migration file exists");
+});

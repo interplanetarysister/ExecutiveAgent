@@ -300,8 +300,9 @@ test(
       ["browser_tasks", "browser_usage_daily"],
     );
 
-    // Step 21: the five knowledge skills are registered, enabled, and
-    // point at their SKILL.md files.
+    // Steps 21+25: all six skills are registered, enabled, and
+    // point at their SKILL.md files. Browser (step 25) is a tool
+    // skill: no filing department, no singular capability_flag.
     ({ rows } = await db.query(
       `select slug, enabled, storage_key, config->>'department' as department,
               config->>'capability_flag' as flag
@@ -310,6 +311,7 @@ test(
     assert.deepEqual(
       rows.map((r) => [r.slug, r.enabled, r.department, r.flag]),
       [
+        ["browser", true, null, null],
         ["business-law", true, "law", "business_law"],
         ["economics", true, "finance", "economics"],
         ["investing", true, "finance", "investing"],
@@ -349,6 +351,9 @@ test(
       social_engineering: true,
       // Step 22 merges the Worker-enforced memory flag on top.
       memory: true,
+      // Step 25 merges the Worker-enforced browser flags.
+      browser_direct: true,
+      browser_request: true,
     });
     assert.equal(Number(rows[0].temperature), 0.7);
     assert.equal(rows[0].max_tokens, 4096);
