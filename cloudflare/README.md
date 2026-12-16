@@ -35,7 +35,7 @@ Cloudflare account:
 
 - Executive account: `ab53799fa1a2189dd6aee605504c9fa4`
 
-**Never deploy executive assets to the Interplanetary Fund (iFund)
+**Never deploy executive assets to the Interplanetary Fund (IFund)
 account:**
 
 - iFund account: `c95db4f2c901f32776471b85f1eda15d`
@@ -126,9 +126,25 @@ a receipt in `executive.scheduler_runs`. Its redeploy route is recorded
 in `cloudflare/wrangler.deadline-monitor.jsonc` (added 2026-12-13; the
 Worker was already running healthily without a repo config). Its
 secrets (`EXECUTIVE_SCHEDULER_TOKEN`, `SUPABASE_PUBLISHABLE_KEY`) live
-only on the Worker. Never deploy it to the iFund account. Do not
+only on the Worker. Never deploy it to the IFund account. Do not
 redeploy it from that config as-is: the deployed Worker carries a
 config key the repo config does not declare, and a naive redeploy
 would drop it and break the monitor (drift audited 2026-12-14,
 accept-as-is pending the owner; capture/declare the full deployed
 config first).
+
+## Release 2026.12.16-1 (worker update)
+
+Both Workers carry release marker `2026.12.16-1` (`x-executive-worker-release`
+header + `release` in `/health`), structured additive error `code` fields,
+upstream timeouts (Supabase 10s, Workers AI 30–45s, Browser Run capped),
+an isolate-local 240/min-per-IP-per-path abuse guard on the research Worker
+(auth and quotas remain the real limits), enriched `/health` (configured
+booleans only, never values; non-GET is 405 with `Allow`), content-free
+structured 5xx logging, and observability enabled in config. Deploy via the
+Cloudflare API with `keep_bindings:["secret_text"]` (research Worker; plain
+vars `SUPABASE_URL` + fresh `BUILD_SHA` declared explicitly) and
+`keep_bindings:["secret_text","plain_text"]` (deadline monitor, whose
+`SUPABASE_PUBLISHABLE_KEY` is a plain-text binding on the deployed Worker —
+preserving it in place is what makes redeploy safe). Never delete a
+credential to redeploy; update in place.

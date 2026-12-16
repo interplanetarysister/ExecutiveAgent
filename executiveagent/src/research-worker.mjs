@@ -11,9 +11,46 @@
  * deterministic heuristics when it is not. No R2 S3 key or Cloudflare
  * management token is needed.
  */
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" };
+const RELEASE = "2026.12.16-1";
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; sandbox", "x-executive-worker-release": RELEASE };
 const allowedTypes = new Set(["application/pdf","text/plain","text/markdown","application/json"]);
-const json = (body, status = 200) => new Response(JSON.stringify(body), {status, headers: JSON_HEADERS});
+const ERROR_CODES = {400:"invalid_request",401:"unauthorized",403:"forbidden",404:"not_found",405:"method_not_allowed",409:"conflict",413:"payload_too_large",415:"unsupported_media_type",429:"rate_limited",502:"upstream_error",503:"not_configured"};
+// Additive structured errors: every {error} body also carries a stable
+// machine-readable code; existing fields are never renamed or removed.
+const json = (body, status = 200, extraHeaders) => {
+  const out = body && typeof body === "object" && !Array.isArray(body) && typeof body.error === "string" && !body.code
+    ? { ...body, code: ERROR_CODES[status] || "error" } : body;
+  const headers = { ...JSON_HEADERS, ...(status === 401 ? { "www-authenticate": "Bearer" } : {}), ...extraHeaders };
+  return new Response(JSON.stringify(out), {status, headers});
+};
+const methodNotAllowed = (allow) => json({error:"Method not allowed"}, 405, { allow });
+// Upstream timeouts: a hung Supabase/AI/Browser call must fail honestly
+// (502/503/fallback) instead of hanging the request to the platform limit.
+async function fetchWithTimeout(url, init = {}, ms = 10000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try { return await fetch(url, { ...init, signal: ctrl.signal }); }
+  finally { clearTimeout(timer); }
+}
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label + " timed out")), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+// Isolate-local abuse guard (defense in depth; auth + quotas remain the
+// real limits). Generous ceiling so legitimate agent bursts never trip it.
+const RATE_LIMIT_PER_MINUTE = 240;
+const rateBuckets = new Map();
+function rateLimited(request, pathname) {
+  const ip = request.headers.get("cf-connecting-ip") || (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+  const now = Date.now();
+  const key = ip + " " + pathname;
+  let bucket = rateBuckets.get(key);
+  if (!bucket || now - bucket.start >= 60000) { bucket = { start: now, count: 0 }; rateBuckets.set(key, bucket); }
+  if (rateBuckets.size > 5000) { for (const [k, v] of rateBuckets) if (now - v.start >= 60000) rateBuckets.delete(k); }
+  bucket.count += 1;
+  return bucket.count > RATE_LIMIT_PER_MINUTE ? Math.max(1, Math.ceil((bucket.start + 60000 - now) / 1000)) : 0;
+}
 
 function validKey(key) {
   if (!key || key.length > 180 || !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(key)) return false;
@@ -29,11 +66,11 @@ async function authenticate(request, env) {
   }
   let base;
   try { base = new URL(String(env.SUPABASE_URL).trim()); } catch { return { error: json({error: "Invalid authentication configuration"}, 503) }; }
-  if (base.protocol !== "https:" || !base.hostname.endsWith(".supabase.co") || base.pathname !== "/") {
+  if (base.protocol !== "https:" || !base.hostname === "bimmfmydbmooarobilsq.supabase.co" || base.pathname !== "/") {
     return { error: json({error: "Invalid authentication configuration"}, 503) };
   }
   try {
-    const response = await fetch(new URL("/auth/v1/user", base), {
+    const response = await fetchWithTimeout(new URL("/auth/v1/user", base), {
       headers: { "apikey": String(env.SUPABASE_PUBLISHABLE_KEY).trim(), "authorization": "Bearer " + match[1] },
       redirect: "manual"
     });
@@ -47,7 +84,7 @@ async function authenticate(request, env) {
     const membershipUrl = new URL("/rest/v1/executive_memberships",base);
     membershipUrl.searchParams.set("user_id","eq."+user.id);
     membershipUrl.searchParams.set("select","role,active");
-    const membershipResponse = await fetch(membershipUrl,{
+    const membershipResponse = await fetchWithTimeout(membershipUrl,{
       headers:{apikey:String(env.SUPABASE_PUBLISHABLE_KEY).trim(),authorization:"Bearer "+match[1]},redirect:"manual"
     });
     if (!membershipResponse.ok) return {error:json({error:"Membership verification unavailable"},503)};
@@ -88,7 +125,7 @@ function supabaseBase(env) {
   if (!env.SUPABASE_URL) return null;
   let base;
   try { base = new URL(String(env.SUPABASE_URL).trim()); } catch { return null; }
-  if (base.protocol !== "https:" || !base.hostname.endsWith(".supabase.co") || base.pathname !== "/") return null;
+  if (base.protocol !== "https:" || !base.hostname === "bimmfmydbmooarobilsq.supabase.co" || base.pathname !== "/") return null;
   return base;
 }
 
@@ -109,7 +146,7 @@ async function supabaseRest(env, { table, method = "GET", query = "", key, token
     init.body = JSON.stringify(body);
   }
   try {
-    const res = await fetch(new URL("/rest/v1/" + table + (query ? "?" + query : ""), base), init);
+    const res = await fetchWithTimeout(new URL("/rest/v1/" + table + (query ? "?" + query : ""), base), init);
     const text = await res.text();
     let data = null;
     if (text) { try { data = JSON.parse(text); } catch { data = null; } }
@@ -128,8 +165,26 @@ async function sha256Hex(text) {
 }
 
 async function readJson(request, maxBytes) {
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > maxBytes) return { error: json({ error: "Payload too large" }, 413) };
+  const declared = request.headers.get("content-length");
+  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) return { error: json({ error: "Payload too large" }, 413) };
+  // Stream with a hard cap: never buffer an unbounded body before the 413.
+  let text = "";
+  if (request.body && typeof request.body.getReader === "function") {
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder();
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) { try { await reader.cancel(); } catch { /* already closed */ } return { error: json({ error: "Payload too large" }, 413) }; }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } else {
+    text = await request.text();
+    if (new TextEncoder().encode(text).length > maxBytes) return { error: json({ error: "Payload too large" }, 413) };
+  }
   try { return { value: JSON.parse(text) }; }
   catch { return { error: json({ error: "Request body must be JSON" }, 400) }; }
 }
@@ -150,7 +205,7 @@ function workersAiModel(configured) {
 async function aiText(env, { model, messages, temperature = 0.2, maxTokens = 1024 }) {
   if (!env.AI || typeof env.AI.run !== "function") return null;
   try {
-    const result = await env.AI.run(model, { messages, temperature, max_tokens: maxTokens });
+    const result = await withTimeout(env.AI.run(model, { messages, temperature, max_tokens: maxTokens }), 30000, "Workers AI");
     const text = typeof result === "string" ? result : result?.response;
     return typeof text === "string" && text.trim() ? text : null;
   } catch { return null; }
@@ -361,7 +416,7 @@ async function agentKnowledge(request, env) {
   const count = (agent.submission_count ?? 0) + 1;
   const countRes = await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: now } });
 
-  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.data ?? null, counters_updated: countRes.ok, counters_status: countRes.status }, 201);
+  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.ok ? null : "audit write failed (status " + auditRes.status + ")", counters_updated: countRes.ok, counters_status: countRes.status }, 201);
 }
 
 // --- Agent memory deck (POST /v1/agent/memory[/list|/search]) --------------
@@ -432,7 +487,7 @@ async function agentMemoryAdd(request, env) {
     target_type: "agent_memory_entry", target_id: entry.id, result: "ok",
     detail: { kind, via: "/v1/agent/memory" },
   } });
-  return json({ entry, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.data ?? null }, 201);
+  return json({ entry, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.ok ? null : "audit write failed (status " + auditRes.status + ")" }, 201);
 }
 
 async function agentMemoryList(request, env) {
@@ -531,29 +586,45 @@ async function agentSubmissionRecord(request, env) {
   }
   if (p.packet_content != null && !isStr(p.packet_content, 120000)) return bad("packet_content is too long");
   for (const field of ["award_amount", "fee_amount"]) {
-    if (p[field] != null && (!Number.isFinite(Number(p[field])) || Number(p[field]) < 0)) return bad(field + " must be a non-negative number");
+    if (p[field] != null && (typeof p[field] !== "number" || !Number.isFinite(p[field]) || p[field] < 0)) return bad(field + " must be a non-negative number");
   }
-  if (p.currency != null && !/^[A-Za-z]{3}$/.test(p.currency)) return bad("currency must be a 3-letter code");
-  if (p.submitted_on != null && !/^\d{4}-\d{2}-\d{2}$/.test(p.submitted_on)) return bad("submitted_on must be YYYY-MM-DD");
+  if (p.currency != null && (typeof p.currency !== "string" || !/^[A-Za-z]{3}$/.test(p.currency))) return bad("currency must be a 3-letter code");
+  if (p.submitted_on != null && (typeof p.submitted_on !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(p.submitted_on) || Number.isNaN(Date.parse(p.submitted_on + "T00:00:00Z")) || new Date(p.submitted_on + "T00:00:00Z").toISOString().slice(0,10) !== p.submitted_on)) return bad("submitted_on must be a real YYYY-MM-DD date");
   for (const field of ["deadline_at", "submitted_at"]) {
     if (p[field] != null && (typeof p[field] !== "string" || Number.isNaN(Date.parse(p[field])))) return bad(field + " must be an ISO timestamp");
   }
   const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  // Merge-preserve upsert: a status-only progress update must never wipe
+  // stored packet/confirmation/deadline/fee data. Fetch the existing row
+  // and overwrite only fields actually present in this payload.
+  const existingRes = await serviceRest(env, { table: "application_submissions",
+    query: "slug=" + eq(p.slug) + "&select=*&limit=1" });
+  if (!existingRes.ok) return json({ error: "Could not load the existing application submission record" }, 502);
+  const existing = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+  const pick = (field, value) => p[field] !== undefined ? value : (existing ? existing[field] ?? null : null);
   const row = {
-    slug: p.slug, program: p.program.trim(), funder: text(p.funder),
-    program_url: text(p.program_url),
-    award_amount: p.award_amount == null ? null : Number(p.award_amount),
-    currency: (p.currency || "USD").toUpperCase(),
-    deadline_at: p.deadline_at ?? null, deadline_note: text(p.deadline_note),
-    fee_amount: p.fee_amount == null ? null : Number(p.fee_amount),
-    fee_status: feeStatus, status,
-    submitted_on: p.submitted_on ?? null, submitted_at: p.submitted_at ?? null,
-    confirmation: text(p.confirmation),
-    packet_content: p.packet_content ?? "",
-    packet_source: text(p.packet_source), video_url: text(p.video_url),
-    link_url: text(p.link_url), outcome: text(p.outcome),
-    next_action: text(p.next_action), source: text(p.source),
-    created_by_agent_id: agent.id, created_via: "agent_mcp",
+    slug: p.slug, program: p.program.trim(),
+    funder: pick("funder", text(p.funder)),
+    program_url: pick("program_url", text(p.program_url)),
+    award_amount: pick("award_amount", p.award_amount ?? null),
+    currency: p.currency !== undefined ? p.currency.toUpperCase() : (existing?.currency || "USD"),
+    deadline_at: pick("deadline_at", p.deadline_at ?? null),
+    deadline_note: pick("deadline_note", text(p.deadline_note)),
+    fee_amount: pick("fee_amount", p.fee_amount ?? null),
+    fee_status: p.fee_status !== undefined ? feeStatus : (existing?.fee_status || feeStatus),
+    status: p.status !== undefined ? status : (existing?.status || status),
+    submitted_on: pick("submitted_on", p.submitted_on ?? null),
+    submitted_at: pick("submitted_at", p.submitted_at ?? null),
+    confirmation: pick("confirmation", text(p.confirmation)),
+    packet_content: p.packet_content !== undefined ? p.packet_content : (existing?.packet_content ?? ""),
+    packet_source: pick("packet_source", text(p.packet_source)),
+    video_url: pick("video_url", text(p.video_url)),
+    link_url: pick("link_url", text(p.link_url)),
+    outcome: pick("outcome", text(p.outcome)),
+    next_action: pick("next_action", text(p.next_action)),
+    source: pick("source", text(p.source)),
+    created_by_agent_id: existing?.created_by_agent_id ?? agent.id,
+    created_via: existing?.created_via || "agent_mcp",
     updated_at: new Date().toISOString(),
   };
   const res = await serviceRest(env, { table: "application_submissions", method: "POST",
@@ -564,9 +635,9 @@ async function agentSubmissionRecord(request, env) {
   const auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
     actor: agent.name, action: "record_application_submission", target: entry.slug,
     target_type: "application_submission", target_id: entry.id, result: "ok",
-    detail: { status, fee_status: feeStatus, packet_chars: (entry.packet_content || "").length, via: "/v1/agent/application-submissions" },
+    detail: { status: row.status, fee_status: row.fee_status, packet_chars: (entry.packet_content || "").length, via: "/v1/agent/application-submissions" },
   } });
-  return json({ entry: summary, packet_chars: (entry.packet_content || "").length, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.data ?? null }, 201);
+  return json({ entry: summary, packet_chars: (entry.packet_content || "").length, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.ok ? null : "audit write failed (status " + auditRes.status + ")" }, 201);
 }
 
 function submissionSelect(p) {
@@ -665,25 +736,33 @@ const BROWSER_DAILY_SECONDS_CAP = 480;
 const BROWSER_MAX_MARKDOWN_CHARS = 12000;
 const BROWSER_QUICKACTION_TIMEOUT_MS = 15000;
 const BROWSER_PRECHECK_SECONDS = 30;
-const STATE_CHANGE_WORDS = ["sign in", "sign-in", "log in", "login", "submit", "pay", "purchase", "buy", "post", "publish", "delete", "upload", "checkout", "subscribe", "register", "create account", "send message", "comment"];
+const STATE_CHANGE_WORDS = ["sign in", "sign-in", "log in", "login", "submit", "pay", "payment", "purchase", "buy", "post", "publish", "delete", "upload", "checkout", "subscribe", "register", "create account", "send", "email", "message", "comment", "transfer", "edit", "cancel", "refund", "withdraw", "approve", "donate"];
 
 function validBrowserUrl(raw) {
   let u;
   try { u = new URL(raw); } catch { return null; }
   if (!["http:", "https:"].includes(u.protocol)) return null;
-  const host = u.hostname.toLowerCase();
-  if (host === "localhost" || host === "0.0.0.0" || host === "::1" || host.endsWith(".localhost")) return null;
+  if (u.username || u.password) return null;
+  if (u.port && u.port !== "80" && u.port !== "443") return null;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return null;
+  if (host.includes(":")) {
+    // IPv6: only global unicast outside documentation/ULA/link-local/mapped.
+    if (!/^[23]/.test(host) || host.startsWith("2001:db8")) return null;
+  }
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (m) {
     const a = Number(m[1]), b = Number(m[2]);
-    if (a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) return null;
+    if (a === 0 || a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19))
+      || a >= 224) return null;
   }
   return u.href;
 }
 
 function browserNeedsApproval(goal, steps) {
   const hay = ((goal || "") + " " + (Array.isArray(steps) ? steps.join(" ") : "")).toLowerCase();
-  return STATE_CHANGE_WORDS.some(w => hay.includes(w));
+  return STATE_CHANGE_WORDS.some(w => new RegExp("\\b" + w.replace(/[-]/g, "[- ]") + "\\b").test(hay));
 }
 
 function browserCapable(agent, flag) {
@@ -762,7 +841,7 @@ async function browserRead(request, env) {
   const started = Date.now();
   let markdown = null, qaError = null, pageStatus = null;
   try {
-    const res = await env.BROWSER.quickAction("markdown", { url, gotoOptions: { timeout: BROWSER_QUICKACTION_TIMEOUT_MS } });
+    const res = await withTimeout(env.BROWSER.quickAction("markdown", { url, gotoOptions: { timeout: BROWSER_QUICKACTION_TIMEOUT_MS } }), BROWSER_QUICKACTION_TIMEOUT_MS + 15000, "Browser Run");
     if (!res.ok) { qaError = "Browser Run returned status " + res.status; try { await res.body?.cancel(); } catch { /* body already gone */ } }
     else {
       const raw = await res.text();
@@ -770,12 +849,12 @@ async function browserRead(request, env) {
       let envelope = null;
       try { envelope = JSON.parse(raw); } catch { envelope = null; }
       if (envelope && typeof envelope === "object") {
-        if (envelope.success === false) qaError = "Browser Run could not read the page: " + (envelope.error || envelope.message || "unknown error");
+        if (envelope.success === false) qaError = "Browser Run could not read the page";
         else if (typeof envelope.result === "string") { markdown = envelope.result; pageStatus = envelope.meta && typeof envelope.meta.status === "number" ? envelope.meta.status : null; }
         else markdown = raw;
       } else markdown = raw;
     }
-  } catch (e) { qaError = "Browser Run failed: " + (e && e.message ? e.message : "unknown error"); }
+  } catch { qaError = "Browser Run failed"; }
   const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
   await browserBudgetAdd(env, seconds);
   const now = new Date().toISOString();
@@ -804,10 +883,10 @@ async function browserScreenshot(request, env) {
   const started = Date.now();
   let png = null, qaError = null, contentType = "image/png";
   try {
-    const res = await env.BROWSER.quickAction("screenshot", { url, viewport: { width: 1280, height: 720 }, gotoOptions: { timeout: BROWSER_QUICKACTION_TIMEOUT_MS } });
+    const res = await withTimeout(env.BROWSER.quickAction("screenshot", { url, viewport: { width: 1280, height: 720 }, gotoOptions: { timeout: BROWSER_QUICKACTION_TIMEOUT_MS } }), BROWSER_QUICKACTION_TIMEOUT_MS + 15000, "Browser Run");
     if (!res.ok) { qaError = "Browser Run returned status " + res.status; try { await res.body?.cancel(); } catch { /* body already gone */ } }
     else { contentType = res.headers.get("content-type") || "image/png"; png = await res.arrayBuffer(); }
-  } catch (e) { qaError = "Browser Run failed: " + (e && e.message ? e.message : "unknown error"); }
+  } catch { qaError = "Browser Run failed"; }
   const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
   await browserBudgetAdd(env, seconds);
   const now = new Date().toISOString();
@@ -1102,15 +1181,19 @@ async function agentChat(request, env, token) {
   // answered as a generic "AI assistant" (verified live 2026-12-13).
   // The registry name is the display identity; restate it last so it is
   // the freshest system instruction before the conversation.
+  const facts = "Canonical Interplanetary Fund (IFund) facts — always use these over any older prompt or memory text: " +
+    "founder Michelle Rogers (Mikki), Everett, Washington; Washington sole proprietorship (not an S-corp); " +
+    "tiers Free $0 (7% fee), Premium $4.99/mo (3%), Unlimited $9.99/mo (1%); new users get a 14-day free trial with card saved; " +
+    "brand spelling is IFund; donations are live at interplanetaryfund.com.";
   const identity = "You are " + agent.name + ". Answer as " + agent.name +
     "; when asked who you are, introduce yourself by that name and role, " +
     "never as a generic AI assistant.";
   let result;
   try {
-    result = await env.AI.run(model, { messages: [{ role: "system", content: agent.system_prompt }, ...(memory ? [{ role: "system", content: memory }] : []), { role: "system", content: identity }, ...history], temperature: Number(agent.temperature ?? 0.7), max_tokens: Number(agent.max_tokens ?? 4096) });
-  } catch (e) { return json({ error: "The AI service could not be reached", detail: String(e?.message || e) }, 502); }
+    result = await withTimeout(env.AI.run(model, { messages: [{ role: "system", content: agent.system_prompt }, ...(memory ? [{ role: "system", content: memory }] : []), { role: "system", content: facts }, { role: "system", content: identity }, ...history], temperature: Math.min(2, Math.max(0, Number.isFinite(Number(agent.temperature)) ? Number(agent.temperature) : 0.7)), max_tokens: Math.min(4096, Math.max(1, Math.trunc(Number(agent.max_tokens)) || 4096)) }), 45000, "Workers AI");
+  } catch { return json({ error: "The AI service could not be reached" }, 502); }
   const reply = typeof result === "string" ? result : result?.response;
-  if (typeof reply !== "string") return json({ error: "The AI service returned no reply" }, 502);
+  if (typeof reply !== "string" || !reply.trim()) return json({ error: "The AI service returned no reply" }, 502);
   return json({ reply, model, agent: agent.name });
 }
 
@@ -1126,7 +1209,7 @@ const MCP_PROTOCOL_VERSION = "2025-03-26";
 const MCP_SERVER_INFO = { name: "executive-agent-research", version: "1.0.0" };
 
 const MCP_TOOLS = [
-  { name: "file_knowledge", auth: "agent", description: "File one researched finding into the executive knowledge base (POST /v1/agent/knowledge). Claim source-checked only for a source actually opened and read; otherwise the finding is filed unverified.", inputSchema: { type: "object", properties: { department: { type: "string", description: "Office area, e.g. leadership, finance, technology, relationships, ifund" }, topic: { type: "string" }, title: { type: "string" }, summary: { type: "string" }, source_url: { type: "string" }, source_name: { type: "string" }, verification: { type: "string", enum: ["unverified", "source-checked"] } }, required: ["department", "topic", "title", "summary"] } },
+  { name: "file_knowledge", auth: "agent", description: "File one researched finding into the executive knowledge base (POST /v1/agent/knowledge). Claim source-checked only for a source actually opened and read; otherwise the finding is filed unverified.", inputSchema: { type: "object", properties: { department: { type: "string", description: "Office area, e.g. leadership, finance, technology, relationships, IFund" }, topic: { type: "string" }, title: { type: "string" }, summary: { type: "string" }, source_url: { type: "string" }, source_name: { type: "string" }, verification: { type: "string", enum: ["unverified", "source-checked"] } }, required: ["department", "topic", "title", "summary"] } },
   { name: "submit_research", auth: "agent", description: "Submit a research entry with sources for verification (POST /v1/agent/research).", inputSchema: { type: "object", properties: { title: { type: "string" }, topic: { type: "string" }, summary: { type: "string" }, body: { type: "string" }, domain: { type: "string", enum: ["technology", "industry", "policy", "other"] }, owner_id: { type: "string" }, sources: { type: "array", items: { type: "object", properties: { title: { type: "string" }, url: { type: "string" }, publisher: { type: "string" }, published_date: { type: "string" }, source_type: { type: "string" }, excerpt: { type: "string" }, credibility_note: { type: "string" } }, required: ["title"] } } }, required: ["title"] } },
   { name: "agent_chat", auth: "owner", description: "Chat with a registered executive agent using its registry chat configuration (POST /v1/chat).", inputSchema: { type: "object", properties: { agent_id: { type: "string" }, messages: { type: "array", items: { type: "object", properties: { role: { type: "string", enum: ["user", "assistant"] }, content: { type: "string" } }, required: ["role", "content"] } } }, required: ["agent_id", "messages"] } },
   { name: "verify_entry", auth: "owner", description: "Verify a research entry and record the verdict (POST /v1/verify).", inputSchema: { type: "object", properties: { entry_id: { type: "string" } }, required: ["entry_id"] } },
@@ -1144,6 +1227,7 @@ const MCP_TOOLS = [
   { name: "record_application_submission", auth: "agent", description: "Record or update (upsert by slug) one grant/program application in executive.application_submissions (POST /v1/agent/application-submissions): program, funder, award_amount, deadline_at/deadline_note, fee_amount/fee_status, status (prepared/partial/waiver_requested/submitted/unknown/skipped/ineligible/awarded/declined/closed), submitted_on/submitted_at, confirmation, full packet_content, packet_source, video_url, link_url, outcome, next_action, source. Requires the application_submissions capability. Records only facts on record — never invent a confirmation or date; this never submits or pays anything externally.", inputSchema: { type: "object", properties: { slug: { type: "string" }, program: { type: "string" }, funder: { type: "string" }, program_url: { type: "string" }, award_amount: { type: "number" }, currency: { type: "string" }, deadline_at: { type: "string" }, deadline_note: { type: "string" }, fee_amount: { type: "number" }, fee_status: { type: "string", enum: ["free", "waived", "fee_required_unpaid", "fee_paid", "unknown"] }, status: { type: "string", enum: ["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"] }, submitted_on: { type: "string" }, submitted_at: { type: "string" }, confirmation: { type: "string" }, packet_content: { type: "string" }, packet_source: { type: "string" }, video_url: { type: "string" }, link_url: { type: "string" }, outcome: { type: "string" }, next_action: { type: "string" }, source: { type: "string" } }, required: ["slug", "program"] } },
   { name: "list_application_submissions", auth: "agent", description: "List recorded grant/program applications, earliest deadline first (POST /v1/agent/application-submissions/list). Optional status filter, limit (1-100, default 50), include_packet to also return packet_content. Requires the application_submissions capability.", inputSchema: { type: "object", properties: { status: { type: "string", enum: ["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"] }, limit: { type: "integer", minimum: 1, maximum: 100 }, include_packet: { type: "boolean" } } } },
   { name: "search_application_submissions", auth: "agent", description: "Search recorded applications by substring across slug, program, funder, confirmation, packet_content, outcome, next_action and source (POST /v1/agent/application-submissions/search). Optional status/limit/include_packet. Requires the application_submissions capability.", inputSchema: { type: "object", properties: { query: { type: "string" }, status: { type: "string", enum: ["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"] }, limit: { type: "integer", minimum: 1, maximum: 100 }, include_packet: { type: "boolean" } }, required: ["query"] } },
+  { name: "get_application_submission", auth: "agent", description: "Read one recorded grant/program application by slug, including full packet content (POST /v1/agent/application-submissions/get). Requires the application_submissions capability.", inputSchema: { type: "object", properties: { slug: { type: "string" } }, required: ["slug"] } },
 ];
 
 const mcpJson = (body, status = 200) => json(body, status);
@@ -1193,9 +1277,10 @@ async function mcpListDocuments(env, userId, args) {
 }
 
 async function handleMcp(request, env) {
-  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  let body;
-  try { body = await request.json(); } catch { return mcpError(null, -32700, "Parse error"); }
+  if (request.method !== "POST") return methodNotAllowed("POST");
+  const parsedBody = await readJson(request, 320 * 1024);
+  if (parsedBody.error) return parsedBody.error.status === 413 ? parsedBody.error : mcpError(null, -32700, "Parse error");
+  const body = parsedBody.value;
   if (Array.isArray(body)) return mcpError(null, -32600, "Invalid Request");
   if (body && typeof body === "object" && typeof body.method === "string" && body.method.startsWith("notifications/") && body.id === undefined) {
     return new Response(null, { status: 202 });
@@ -1203,10 +1288,11 @@ async function handleMcp(request, env) {
   if (!body || typeof body !== "object" || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
     return mcpError(body?.id ?? null, -32600, "Invalid Request");
   }
+  if (body.id !== undefined && body.id !== null && typeof body.id !== "string" && typeof body.id !== "number") return mcpError(null, -32600, "Invalid Request");
   const id = body.id ?? null;
   if (body.method === "initialize") {
     const requested = body.params?.protocolVersion;
-    const protocolVersion = typeof requested === "string" && requested ? requested : MCP_PROTOCOL_VERSION;
+    const protocolVersion = ["2025-03-26", "2024-11-05"].includes(requested) ? requested : MCP_PROTOCOL_VERSION;
     return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents. Browser tools: agent keys read public pages directly (browser_read, browser_screenshot) within a shared daily budget, request full-browser work (request_browser) and poll it (browser_task_status); the owner completes requests (complete_browser_task). Knowledge disciplines: the agent researches and files under five skills defined in executiveagent/skills/<name>/SKILL.md — business-law, economics, investing, psychology, and social-engineering (ethical stakeholder engagement only) — filed only through file_knowledge and submit_research, never by inventing a tool. Memory deck: a memory-capable agent stores and recalls shared entries (fact, number, decision, person, quote, idea) with add_memory_entry, list_memory_entries and search_memory_entries; entries are add-only for agents — the owner edits and deletes them in the deck. Application submissions: a capability-gated agent records every grant/program application (program, deadline, fee, status, submitted date, confirmation, full packet content, video/link, outcome, source) with record_application_submission (upsert by slug) and recalls them with list_application_submissions / search_application_submissions; recording never submits or pays externally and unknown confirmations/dates stay null." } });
   }
   if (body.method === "ping") return mcpJson({ jsonrpc: "2.0", id, result: {} });
@@ -1243,6 +1329,7 @@ async function handleMcp(request, env) {
     else if (params.name === "record_application_submission") response = await agentSubmissionRecord(mcpInnerRequest(request, args), env);
     else if (params.name === "list_application_submissions") response = await agentSubmissionList(mcpInnerRequest(request, args), env);
     else if (params.name === "search_application_submissions") response = await agentSubmissionSearch(mcpInnerRequest(request, args), env);
+    else if (params.name === "get_application_submission") response = await agentSubmissionGet(mcpInnerRequest(request, args), env);
     const result = await mcpCallResult(response);
     return mcpJson({ jsonrpc: "2.0", id, result });
   }
@@ -1251,63 +1338,64 @@ async function handleMcp(request, env) {
 
 async function handle(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/health" && request.method === "GET") {
-      return json({service:"executive-agent-research",status:env.RESEARCH_BUCKET?"ok":"storage-unavailable",build:typeof env.BUILD_SHA==="string"&&env.BUILD_SHA?env.BUILD_SHA:"unknown"});
+    if (url.pathname === "/health") {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      return json({service:"executive-agent-research",status:env.RESEARCH_BUCKET?"ok":"storage-unavailable",release:RELEASE,build:typeof env.BUILD_SHA==="string"&&env.BUILD_SHA?env.BUILD_SHA:"unknown",configured:{storage:!!env.RESEARCH_BUCKET,ai:!!(env.AI&&typeof env.AI.run==="function"),browser:!!(env.BROWSER&&typeof env.BROWSER.quickAction==="function"),supabase:!!(env.SUPABASE_URL&&env.SUPABASE_PUBLISHABLE_KEY),agent_access:!!env[SERVICE_KEY_ENV],github_token:!!env.GITHUB_TOKEN},time:new Date().toISOString()});
     }
     if (url.pathname === "/v1/agent/research") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentResearch(request, env);
     }
     if (url.pathname === "/v1/agent/knowledge") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentKnowledge(request, env);
     }
     if (url.pathname === "/v1/agent/browser-read") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return browserRead(request, env);
     }
     if (url.pathname === "/v1/agent/browser-screenshot") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return browserScreenshot(request, env);
     }
     if (url.pathname === "/v1/agent/browser-request") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return browserRequest(request, env);
     }
     if (url.pathname === "/v1/agent/browser-task-status") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return browserTaskStatus(request, env);
     }
     if (url.pathname === "/v1/agent/memory") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentMemoryAdd(request, env);
     }
     if (url.pathname === "/v1/agent/memory/list") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentMemoryList(request, env);
     }
     if (url.pathname === "/v1/agent/memory/search") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentMemorySearch(request, env);
     }
     if (url.pathname === "/v1/agent/application-submissions") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentSubmissionRecord(request, env);
     }
     if (url.pathname === "/v1/agent/application-submissions/list") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentSubmissionList(request, env);
     }
     if (url.pathname === "/v1/agent/application-submissions/search") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentSubmissionSearch(request, env);
     }
     if (url.pathname === "/v1/agent/application-submissions/get") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       return agentSubmissionGet(request, env);
     }
     if (url.pathname === "/v1/browser-tasks/complete") {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       const user = await authenticate(request, env);
       if (user.error) return user.error;
       return completeBrowserTask(request, env, user.token);
@@ -1317,7 +1405,7 @@ async function handle(request, env) {
     }
 
     if (["/v1/verify", "/v1/judge", "/v1/chat"].includes(url.pathname)) {
-      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      if (request.method !== "POST") return methodNotAllowed("POST");
       const user = await authenticate(request, env);
       if (user.error) return user.error;
       if (url.pathname === "/v1/verify") return verifyEntry(request, env, user.token);
@@ -1331,11 +1419,12 @@ async function handle(request, env) {
     const user = await authenticate(request, env);
     if (user.error) return user.error;
     if (url.pathname === "/v1/documents") {
-      if (request.method !== "GET") return json({error:"Method not allowed"},405);
+      if (request.method !== "GET") return methodNotAllowed("GET");
       const prefix = url.searchParams.get("prefix") || "";
       if (prefix && !validKey(prefix)) return json({error:"Invalid prefix"},400);
-      const result = await env.RESEARCH_BUCKET.list({prefix:"documents/" + user.id + "/" + prefix,limit:100});
-      return json({objects:result.objects.map(x=>({name:x.key.slice(("documents/" + user.id + "/").length),size:x.size,uploaded:x.uploaded})),truncated:result.truncated});
+      const cursor = url.searchParams.get("cursor") || undefined;
+      const result = await env.RESEARCH_BUCKET.list({prefix:"documents/" + user.id + "/" + prefix,limit:100,cursor});
+      return json({objects:result.objects.map(x=>({name:x.key.slice(("documents/" + user.id + "/").length),size:x.size,uploaded:x.uploaded})),truncated:result.truncated,next_cursor:result.truncated?result.cursor??null:null});
     }
     if (!url.pathname.startsWith("/v1/documents/")) return json({error:"Not found"},404);
     let key;
@@ -1387,6 +1476,19 @@ export default {
         "vary":"Origin"
       }});
     }
-    return withCors(await handle(request,env),origin);
+    const pathname = new URL(request.url).pathname;
+    if (pathname !== "/health") {
+      const retryAfter = rateLimited(request, pathname);
+      if (retryAfter) return withCors(json({error:"Too many requests"},429,{"retry-after":String(retryAfter)}),origin);
+    }
+    const started = Date.now();
+    try {
+      const response = await handle(request,env);
+      if (response.status >= 500) console.error(JSON.stringify({event:"worker_5xx",release:RELEASE,method:request.method,path:pathname,status:response.status,ms:Date.now()-started}));
+      return withCors(response,origin);
+    } catch (error) {
+      console.error(JSON.stringify({event:"worker_unhandled",release:RELEASE,method:request.method,path:pathname,error:error?.name||"unknown",ms:Date.now()-started}));
+      return withCors(json({error:"Internal error"},502),origin);
+    }
   }
 };
