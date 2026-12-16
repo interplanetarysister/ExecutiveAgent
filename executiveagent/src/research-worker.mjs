@@ -1,7 +1,7 @@
 /**
  * Michelle Rogers Executive - private R2 document API plus the Phase 2
  * Veritas Nexus feature routes (agent submissions, agent knowledge entry,
- * agent memory deck, verifier, judge, chat).
+ * agent memory deck, application submissions, verifier, judge, chat).
  * Supabase Auth validates confirmed owner email addresses for the document
  * API and the console-triggered routes. The agent submission route instead
  * authenticates registered agents by bearer key and writes through the
@@ -94,7 +94,7 @@ function supabaseBase(env) {
 
 // Minimal PostgREST client. Returns { ok, status, data }; never throws on
 // an HTTP error status.
-async function supabaseRest(env, { table, method = "GET", query = "", key, token, body, schema = "executive" }) {
+async function supabaseRest(env, { table, method = "GET", query = "", key, token, body, schema = "executive", prefer }) {
   const base = supabaseBase(env);
   if (!base || !key) return { ok: false, status: 0, data: null };
   const cleanKey = String(key).trim();
@@ -105,7 +105,7 @@ async function supabaseRest(env, { table, method = "GET", query = "", key, token
   const init = { method, headers, redirect: "manual" };
   if (body !== undefined) {
     headers["content-type"] = "application/json";
-    headers.prefer = "return=representation";
+    headers.prefer = prefer || "return=representation";
     init.body = JSON.stringify(body);
   }
   try {
@@ -469,6 +469,157 @@ async function agentMemorySearch(request, env) {
   if (!res.ok) return json({ error: "Could not search memory entries" }, 502);
   const entries = Array.isArray(res.data) ? res.data : [];
   return json({ entries, count: entries.length, query: cleaned });
+}
+
+// --- Application submissions (POST /v1/agent/application-submissions[/list|/search|/get]) ---
+// The structured record of every grant/program application in
+// executive.application_submissions (migration step 26): program,
+// deadline, fee, status, submitted date, confirmation, full packet
+// content, video/link, outcome, source. Deliberately NOT the memory
+// deck: packets exceed its 5,000-char detail cap and deadline/fee/
+// status must be queryable fields, not prose. RLS is manage-only;
+// an application_submissions-capable agent records (upsert by slug,
+// so status/outcome can progress) and recalls rows here through the
+// service role. Agents never delete; that is the owner's call.
+// Recording a submission never submits, pays, or contacts anyone —
+// it only writes our own record, and only facts actually on record:
+// unknown confirmations/dates stay null, never invented.
+const SUBMISSION_STATUSES = new Set(["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"]);
+const SUBMISSION_FEE_STATUSES = new Set(["free", "waived", "fee_required_unpaid", "fee_paid", "unknown"]);
+const SUBMISSION_SELECT = "id,slug,program,funder,program_url,award_amount,currency,deadline_at,deadline_note,fee_amount,fee_status,status,submitted_on,submitted_at,confirmation,packet_source,video_url,link_url,outcome,next_action,source,created_by_agent_id,created_via,created_at,updated_at";
+const MAX_SUBMISSION_PAYLOAD_BYTES = 256 * 1024;
+
+function submissionsCapable(agent) {
+  const caps = agent && agent.capabilities && typeof agent.capabilities === "object" ? agent.capabilities : {};
+  return caps.application_submissions === true;
+}
+
+async function submissionsPreamble(request, env) {
+  const auth = await authenticateAgent(request, env);
+  if (auth.error) return { error: auth.error };
+  if (!submissionsCapable(auth.agent)) return { error: json({ error: "Agent does not have the application_submissions capability" }, 403) };
+  const parsed = await readJson(request, MAX_SUBMISSION_PAYLOAD_BYTES);
+  if (parsed.error) return { error: parsed.error };
+  const p = parsed.value;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return { error: json({ error: "Payload must be a JSON object" }, 400) };
+  return { agent: auth.agent, p };
+}
+
+function submissionStatus(p) {
+  if (p.status == null) return null;
+  if (typeof p.status !== "string") return undefined;
+  const status = p.status.trim().toLowerCase();
+  return SUBMISSION_STATUSES.has(status) ? status : undefined;
+}
+
+async function agentSubmissionRecord(request, env) {
+  const pre = await submissionsPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { agent, p } = pre;
+  const bad = (msg) => json({ error: msg }, 400);
+  if (!isStr(p.slug, 120) || !/^[a-z0-9][a-z0-9-]*$/.test(p.slug)) return bad("slug must be lowercase letters, digits and hyphens");
+  if (!isStr(p.program, 300) || !p.program.trim()) return bad("program is required");
+  const rawStatus = submissionStatus(p);
+  if (rawStatus === undefined) return bad("status is not recognised");
+  const status = rawStatus ?? "prepared";
+  const feeStatus = p.fee_status == null ? "unknown" : String(p.fee_status).trim().toLowerCase();
+  if (!SUBMISSION_FEE_STATUSES.has(feeStatus)) return bad("fee_status is not recognised");
+  for (const [field, max] of [["funder", 300], ["program_url", 2000], ["deadline_note", 500],
+      ["confirmation", 2000], ["packet_source", 500], ["video_url", 2000], ["link_url", 2000],
+      ["outcome", 2000], ["next_action", 2000], ["source", 500]]) {
+    if (p[field] != null && !isStr(p[field], max)) return bad(field + " is too long");
+  }
+  if (p.packet_content != null && !isStr(p.packet_content, 120000)) return bad("packet_content is too long");
+  for (const field of ["award_amount", "fee_amount"]) {
+    if (p[field] != null && (!Number.isFinite(Number(p[field])) || Number(p[field]) < 0)) return bad(field + " must be a non-negative number");
+  }
+  if (p.currency != null && !/^[A-Za-z]{3}$/.test(p.currency)) return bad("currency must be a 3-letter code");
+  if (p.submitted_on != null && !/^\d{4}-\d{2}-\d{2}$/.test(p.submitted_on)) return bad("submitted_on must be YYYY-MM-DD");
+  for (const field of ["deadline_at", "submitted_at"]) {
+    if (p[field] != null && (typeof p[field] !== "string" || Number.isNaN(Date.parse(p[field])))) return bad(field + " must be an ISO timestamp");
+  }
+  const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const row = {
+    slug: p.slug, program: p.program.trim(), funder: text(p.funder),
+    program_url: text(p.program_url),
+    award_amount: p.award_amount == null ? null : Number(p.award_amount),
+    currency: (p.currency || "USD").toUpperCase(),
+    deadline_at: p.deadline_at ?? null, deadline_note: text(p.deadline_note),
+    fee_amount: p.fee_amount == null ? null : Number(p.fee_amount),
+    fee_status: feeStatus, status,
+    submitted_on: p.submitted_on ?? null, submitted_at: p.submitted_at ?? null,
+    confirmation: text(p.confirmation),
+    packet_content: p.packet_content ?? "",
+    packet_source: text(p.packet_source), video_url: text(p.video_url),
+    link_url: text(p.link_url), outcome: text(p.outcome),
+    next_action: text(p.next_action), source: text(p.source),
+    created_by_agent_id: agent.id, created_via: "agent_mcp",
+    updated_at: new Date().toISOString(),
+  };
+  const res = await serviceRest(env, { table: "application_submissions", method: "POST",
+    query: "on_conflict=slug", prefer: "return=representation,resolution=merge-duplicates", body: row });
+  if (!res.ok || !Array.isArray(res.data) || !res.data[0]) return json({ error: "Could not store the application submission record" }, 502);
+  const entry = res.data[0];
+  const { packet_content: _packet, ...summary } = entry;
+  const auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
+    actor: agent.name, action: "record_application_submission", target: entry.slug,
+    target_type: "application_submission", target_id: entry.id, result: "ok",
+    detail: { status, fee_status: feeStatus, packet_chars: (entry.packet_content || "").length, via: "/v1/agent/application-submissions" },
+  } });
+  return json({ entry: summary, packet_chars: (entry.packet_content || "").length, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.data ?? null }, 201);
+}
+
+function submissionSelect(p) {
+  return p.include_packet === true ? SUBMISSION_SELECT + ",packet_content" : SUBMISSION_SELECT;
+}
+
+async function agentSubmissionList(request, env) {
+  const pre = await submissionsPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { p } = pre;
+  const status = submissionStatus(p);
+  if (status === undefined) return json({ error: "status is not recognised" }, 400);
+  let query = "select=" + submissionSelect(p) + "&order=deadline_at.asc.nullslast,updated_at.desc&limit=" + memoryLimit(p);
+  if (status) query += "&status=" + eq(status);
+  const res = await serviceRest(env, { table: "application_submissions", query });
+  if (!res.ok) return json({ error: "Could not list application submissions" }, 502);
+  const entries = Array.isArray(res.data) ? res.data : [];
+  return json({ entries, count: entries.length });
+}
+
+async function agentSubmissionSearch(request, env) {
+  const pre = await submissionsPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { p } = pre;
+  const bad = (msg) => json({ error: msg }, 400);
+  if (!isStr(p.query, 200) || !p.query.trim()) return bad("query is required");
+  const status = submissionStatus(p);
+  if (status === undefined) return bad("status is not recognised");
+  const cleaned = p.query.replace(/[,()*%_\\]/g, "").trim();
+  if (!cleaned) return bad("query has no searchable characters");
+  const pattern = encodeURIComponent(cleaned);
+  let query = "select=" + submissionSelect(p) + "&order=deadline_at.asc.nullslast,updated_at.desc&limit=" + memoryLimit(p)
+    + "&or=(slug.ilike.*" + pattern + "*,program.ilike.*" + pattern + "*,funder.ilike.*" + pattern
+    + "*,confirmation.ilike.*" + pattern + "*,packet_content.ilike.*" + pattern
+    + "*,outcome.ilike.*" + pattern + "*,next_action.ilike.*" + pattern + "*,source.ilike.*" + pattern + "*)";
+  if (status) query += "&status=" + eq(status);
+  const res = await serviceRest(env, { table: "application_submissions", query });
+  if (!res.ok) return json({ error: "Could not search application submissions" }, 502);
+  const entries = Array.isArray(res.data) ? res.data : [];
+  return json({ entries, count: entries.length, query: cleaned });
+}
+
+async function agentSubmissionGet(request, env) {
+  const pre = await submissionsPreamble(request, env);
+  if (pre.error) return pre.error;
+  const { p } = pre;
+  if (!isStr(p.slug, 120) || !/^[a-z0-9][a-z0-9-]*$/.test(p.slug)) return json({ error: "slug is required" }, 400);
+  const res = await serviceRest(env, { table: "application_submissions",
+    query: "select=" + SUBMISSION_SELECT + ",packet_content&slug=" + eq(p.slug) + "&limit=1" });
+  if (!res.ok) return json({ error: "Could not read the application submission record" }, 502);
+  const entry = Array.isArray(res.data) ? res.data[0] : null;
+  if (!entry) return json({ error: "No application submission record for that slug" }, 404);
+  return json({ entry, packet_chars: (entry.packet_content || "").length });
 }
 
 // Recent memory as chat system context, so a console chat can recall what
@@ -990,6 +1141,9 @@ const MCP_TOOLS = [
   { name: "add_memory_entry", auth: "agent", description: "Store one entry in the shared agent memory deck (POST /v1/agent/memory): a fact, number, decision, person, quote or idea the owner or an agent should be able to recall later. Requires the memory capability. Entries can be added but never edited or deleted by an agent; the owner manages them in the deck.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, title: { type: "string" }, detail: { type: "string" }, source: { type: "string" } }, required: ["kind", "title"] } },
   { name: "list_memory_entries", auth: "agent", description: "List shared agent memory deck entries, newest first (POST /v1/agent/memory/list). Optional kind filter and limit (1-100, default 50). Requires the memory capability.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
   { name: "search_memory_entries", auth: "agent", description: "Search shared agent memory deck entries by substring across title, detail and source, newest first (POST /v1/agent/memory/search). Optional kind filter and limit (1-100, default 50). Requires the memory capability.", inputSchema: { type: "object", properties: { query: { type: "string" }, kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, limit: { type: "integer", minimum: 1, maximum: 100 } }, required: ["query"] } },
+  { name: "record_application_submission", auth: "agent", description: "Record or update (upsert by slug) one grant/program application in executive.application_submissions (POST /v1/agent/application-submissions): program, funder, award_amount, deadline_at/deadline_note, fee_amount/fee_status, status (prepared/partial/waiver_requested/submitted/unknown/skipped/ineligible/awarded/declined/closed), submitted_on/submitted_at, confirmation, full packet_content, packet_source, video_url, link_url, outcome, next_action, source. Requires the application_submissions capability. Records only facts on record — never invent a confirmation or date; this never submits or pays anything externally.", inputSchema: { type: "object", properties: { slug: { type: "string" }, program: { type: "string" }, funder: { type: "string" }, program_url: { type: "string" }, award_amount: { type: "number" }, currency: { type: "string" }, deadline_at: { type: "string" }, deadline_note: { type: "string" }, fee_amount: { type: "number" }, fee_status: { type: "string", enum: ["free", "waived", "fee_required_unpaid", "fee_paid", "unknown"] }, status: { type: "string", enum: ["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"] }, submitted_on: { type: "string" }, submitted_at: { type: "string" }, confirmation: { type: "string" }, packet_content: { type: "string" }, packet_source: { type: "string" }, video_url: { type: "string" }, link_url: { type: "string" }, outcome: { type: "string" }, next_action: { type: "string" }, source: { type: "string" } }, required: ["slug", "program"] } },
+  { name: "list_application_submissions", auth: "agent", description: "List recorded grant/program applications, earliest deadline first (POST /v1/agent/application-submissions/list). Optional status filter, limit (1-100, default 50), include_packet to also return packet_content. Requires the application_submissions capability.", inputSchema: { type: "object", properties: { status: { type: "string", enum: ["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"] }, limit: { type: "integer", minimum: 1, maximum: 100 }, include_packet: { type: "boolean" } } } },
+  { name: "search_application_submissions", auth: "agent", description: "Search recorded applications by substring across slug, program, funder, confirmation, packet_content, outcome, next_action and source (POST /v1/agent/application-submissions/search). Optional status/limit/include_packet. Requires the application_submissions capability.", inputSchema: { type: "object", properties: { query: { type: "string" }, status: { type: "string", enum: ["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"] }, limit: { type: "integer", minimum: 1, maximum: 100 }, include_packet: { type: "boolean" } }, required: ["query"] } },
 ];
 
 const mcpJson = (body, status = 200) => json(body, status);
@@ -1053,7 +1207,7 @@ async function handleMcp(request, env) {
   if (body.method === "initialize") {
     const requested = body.params?.protocolVersion;
     const protocolVersion = typeof requested === "string" && requested ? requested : MCP_PROTOCOL_VERSION;
-    return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents. Browser tools: agent keys read public pages directly (browser_read, browser_screenshot) within a shared daily budget, request full-browser work (request_browser) and poll it (browser_task_status); the owner completes requests (complete_browser_task). Knowledge disciplines: the agent researches and files under five skills defined in executiveagent/skills/<name>/SKILL.md — business-law, economics, investing, psychology, and social-engineering (ethical stakeholder engagement only) — filed only through file_knowledge and submit_research, never by inventing a tool. Memory deck: a memory-capable agent stores and recalls shared entries (fact, number, decision, person, quote, idea) with add_memory_entry, list_memory_entries and search_memory_entries; entries are add-only for agents — the owner edits and deletes them in the deck." } });
+    return mcpJson({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: MCP_SERVER_INFO, instructions: "Executive Agent MCP server. Agent-key auth files research and knowledge; owner JWT auth chats with agents, verifies entries, judges submissions, and reads knowledge and documents. Browser tools: agent keys read public pages directly (browser_read, browser_screenshot) within a shared daily budget, request full-browser work (request_browser) and poll it (browser_task_status); the owner completes requests (complete_browser_task). Knowledge disciplines: the agent researches and files under five skills defined in executiveagent/skills/<name>/SKILL.md — business-law, economics, investing, psychology, and social-engineering (ethical stakeholder engagement only) — filed only through file_knowledge and submit_research, never by inventing a tool. Memory deck: a memory-capable agent stores and recalls shared entries (fact, number, decision, person, quote, idea) with add_memory_entry, list_memory_entries and search_memory_entries; entries are add-only for agents — the owner edits and deletes them in the deck. Application submissions: a capability-gated agent records every grant/program application (program, deadline, fee, status, submitted date, confirmation, full packet content, video/link, outcome, source) with record_application_submission (upsert by slug) and recalls them with list_application_submissions / search_application_submissions; recording never submits or pays externally and unknown confirmations/dates stay null." } });
   }
   if (body.method === "ping") return mcpJson({ jsonrpc: "2.0", id, result: {} });
   if (body.method === "tools/list" || body.method === "tools/call") {
@@ -1086,6 +1240,9 @@ async function handleMcp(request, env) {
     else if (params.name === "add_memory_entry") response = await agentMemoryAdd(mcpInnerRequest(request, args), env);
     else if (params.name === "list_memory_entries") response = await agentMemoryList(mcpInnerRequest(request, args), env);
     else if (params.name === "search_memory_entries") response = await agentMemorySearch(mcpInnerRequest(request, args), env);
+    else if (params.name === "record_application_submission") response = await agentSubmissionRecord(mcpInnerRequest(request, args), env);
+    else if (params.name === "list_application_submissions") response = await agentSubmissionList(mcpInnerRequest(request, args), env);
+    else if (params.name === "search_application_submissions") response = await agentSubmissionSearch(mcpInnerRequest(request, args), env);
     const result = await mcpCallResult(response);
     return mcpJson({ jsonrpc: "2.0", id, result });
   }
@@ -1132,6 +1289,22 @@ async function handle(request, env) {
     if (url.pathname === "/v1/agent/memory/search") {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);
       return agentMemorySearch(request, env);
+    }
+    if (url.pathname === "/v1/agent/application-submissions") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return agentSubmissionRecord(request, env);
+    }
+    if (url.pathname === "/v1/agent/application-submissions/list") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return agentSubmissionList(request, env);
+    }
+    if (url.pathname === "/v1/agent/application-submissions/search") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return agentSubmissionSearch(request, env);
+    }
+    if (url.pathname === "/v1/agent/application-submissions/get") {
+      if (request.method !== "POST") return json({error:"Method not allowed"},405);
+      return agentSubmissionGet(request, env);
     }
     if (url.pathname === "/v1/browser-tasks/complete") {
       if (request.method !== "POST") return json({error:"Method not allowed"},405);

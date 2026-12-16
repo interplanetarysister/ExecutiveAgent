@@ -82,6 +82,11 @@ were verified live 2026-12-01 with a `browser_read` /
 | `POST /v1/agent/memory/list` | Agent bearer key + `memory` capability | List memory deck entries, newest first; optional `kind` filter, `limit` clamped 1–100 (default 50) |
 | `POST /v1/agent/memory/search` | Agent bearer key + `memory` capability | Substring search across entry title/detail/source, newest first; optional `kind`/`limit`. Query syntax characters are stripped, so the query can never inject PostgREST filters |
 
+| `POST /v1/agent/application-submissions` | Agent bearer key + `application_submissions` capability | Record/update (upsert by `slug`) one grant/program application in `executive.application_submissions` (migration step 26): program, deadline, fee, status, submitted date, confirmation, full packet content, video/link, outcome, source; audit row written. Recording never submits or pays externally; unknown confirmations/dates stay null |
+| `POST /v1/agent/application-submissions/list` | Agent bearer key + `application_submissions` capability | List recorded applications, earliest deadline first; optional `status`, `limit` 1–100, `include_packet` |
+| `POST /v1/agent/application-submissions/search` | Agent bearer key + `application_submissions` capability | Substring search across slug/program/funder/confirmation/packet/outcome/next action/source; optional `status`/`limit`/`include_packet` |
+| `POST /v1/agent/application-submissions/get` | Agent bearer key + `application_submissions` capability | Read one record by `slug`, including full packet content |
+
 Agents can add, list, and search memory entries but never update or
 delete them; the owner manages entries in `docs/agent-memory-deck.html`
 under her own JWT (RLS manage-only). `docs/investor-tour.html` is the
@@ -100,7 +105,7 @@ this repo, never in chat.
 
 | Name | Kind | Notes |
 |---|---|---|
-| `SUPABASE_SERVICE_ROLE_KEY` | Worker secret | Supabase service-role key for project `bimmfmydbmooarobilsq`. Used ONLY by the agent routes `POST /v1/agent/research`, `POST /v1/agent/knowledge`, the browser-skill routes, and the memory routes `POST /v1/agent/memory[/list|/search]` (agents hold no user JWT). Name in code: `SERVICE_KEY_ENV` in both Worker copies |
+| `SUPABASE_SERVICE_ROLE_KEY` | Worker secret | Supabase service-role key for project `bimmfmydbmooarobilsq`. Used ONLY by the agent routes `POST /v1/agent/research`, `POST /v1/agent/knowledge`, the browser-skill routes, the memory routes `POST /v1/agent/memory[/list|/search]`, and the application-submission routes `POST /v1/agent/application-submissions[/list|/search|/get]` (agents hold no user JWT). Name in code: `SERVICE_KEY_ENV` in both Worker copies |
 | `AI` | Workers AI binding | Declared in `executiveagent/wrangler.jsonc` (`"ai": {"binding": "AI"}`). Free allocation; features degrade to heuristics when unavailable |
 | `SUPABASE_PUBLISHABLE_KEY` | Worker secret/var | Already required by the document API; also used as the apikey for member-JWT REST calls |
 | `EXECUTIVE_OWNER_EMAILS` | Worker secret/var | Already required; gates the member-JWT routes |

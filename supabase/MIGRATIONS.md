@@ -356,6 +356,38 @@ which applies exactly this manifest.
 - **Header status:** Applied live 2026-12-15 (registry verified
   6 rows, all enabled, after); idempotent, safe to re-apply.
 
+### 26. `supabase/migrations/20261215_application_submissions.sql`
+
+- **Purpose:** Creates `executive.application_submissions` — the
+  structured record of every grant/program application (slug,
+  program, funder, award, deadline, fee amount/status, status,
+  submitted date/time, confirmation, full `packet_content`,
+  packet source, video/link, outcome, next action, source) behind
+  the Worker routes `POST /v1/agent/application-submissions[/list|/search|/get]`
+  and the MCP tools `record_application_submission`,
+  `list_application_submissions`, `search_application_submissions`
+  (upsert by slug, so status/outcome can progress). RLS is
+  manage-only for members; `service_role` has full access for the
+  Worker; no anon. Also merges
+  `capabilities.application_submissions = true` into the Michelle
+  Rogers — Executive Agent row — a Worker-enforced gate like
+  `memory`. The memory deck was deliberately not reused (5,000-char
+  detail cap, no submission kind, no structured deadline/fee/status
+  fields), nor `executive.submissions` (Veritas award judging), nor
+  `public.executive_opportunities` (opportunity research, no packet
+  or confirmation). **Packet content/backfill rows are not in this
+  public repo** (owner application copy + contact details, like the
+  owner bootstrap); records are written live through the Worker.
+- **Prerequisites:** Requires the core schema (step 1, for
+  `executive.agents` and `executive.audit_log`), the foundation
+  migration (step 2, for `public.executive_can()`), the audit-log
+  target columns (step 4), and the registration row (step 15).
+- **Header status:** Applied live 2026-12-15 (owner-approved);
+  verified after apply: table present, RLS on, 5 policies, anon has
+  no select privilege, `capabilities.application_submissions = true`
+  on the Executive Agent row. The Worker routes/tools additionally
+  need the Worker redeploy to go live.
+
 ## DO NOT APPLY
 
 ### `executiveagent/supabase/migrations/20231123_init.sql`
@@ -377,7 +409,7 @@ which applies exactly this manifest.
   database, conditioned on Supabase verified email identity and an
   owner-only allowlist. Do not put owner addresses or API secrets in this
   public repository.
-- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–25 are recorded applied live (step 15 verified whole-file live 2026-12-13, step 21 applied live 2026-12-13, step 22 applied live 2026-12-12, step 23 verified live 2026-12-13, step 24 applied live 2026-12-13, step 25 applied live 2026-12-15); step 4 is source-only by design — a no-op wherever the reconcile migration has already run. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
+- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–26 are recorded applied live (step 15 verified whole-file live 2026-12-13, step 21 applied live 2026-12-13, step 22 applied live 2026-12-12, step 23 verified live 2026-12-13, step 24 applied live 2026-12-13, step 25 applied live 2026-12-15, step 26 applied live 2026-12-15); step 4 is source-only by design — a no-op wherever the reconcile migration has already run. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
 - **Manifest drift reconciled 2026-12-13:** `supabase/migrations/20261127_executive_opportunities_next_action.sql` was on disk but in no manifest; it is now step 23 here, in `supabase/rebuild.sh`, and in `tests/helpers/pglite.mjs`, with its live status verified (see its entry).
 - **Migration tracker reality (verified 2026-12-13):** `supabase_migrations.schema_migrations` on the live project holds only 5 versions, all from 2026-11-26 (`20261126000000`, `20261126131900`, `20261126132200`, `20261126134000`, `20261126134500`). Everything after 2026-11-26 was applied outside the tracker (direct SQL via the Supabase helper), so the tracker does **not** reflect live state. This manifest is the rebuild order of record; do not infer "not applied" from a missing tracker row.
 - **Both migration directories are canonical and preserved.** New
