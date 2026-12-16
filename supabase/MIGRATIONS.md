@@ -337,6 +337,25 @@ which applies exactly this manifest.
 - **Header status:** Applied live 2026-12-13 (see verification in the
   repair record); idempotent, safe to re-apply.
 
+### 25. `supabase/migrations/20261215_register_browser_skill.sql`
+
+- **Purpose:** Registers the browser skill as the sixth row in
+  `public.executive_skills` (slug `browser`, enabled, repo path as
+  `storage_key`; config records both capability flags, the five
+  Worker browser tools, and the hard 480 browser-seconds/UTC-day
+  cap) and merges `browser_direct` + `browser_request` into the
+  Michelle Rogers — Executive Agent capabilities. Step 21 registered
+  the five knowledge skills and deliberately excluded browser; the
+  owner decided 2026-12-15 (plan Q6) to register it so the registry
+  matches `executiveagent/skills/README.md` and the live capability.
+  The flags were already present live (Worker-enforced, 403 without
+  them), so the flag merge is a no-op live and a repair on rebuild.
+- **Prerequisites:** Requires the core schema (step 2, for
+  `public.executive_skills`) and the agent registration (step 15);
+  fails rather than flagging nobody if the agent row is absent.
+- **Header status:** Applied live 2026-12-15 (registry verified
+  6 rows, all enabled, after); idempotent, safe to re-apply.
+
 ## DO NOT APPLY
 
 ### `executiveagent/supabase/migrations/20231123_init.sql`
@@ -358,7 +377,7 @@ which applies exactly this manifest.
   database, conditioned on Supabase verified email identity and an
   owner-only allowlist. Do not put owner addresses or API secrets in this
   public repository.
-- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–24 are recorded applied live (step 15 verified whole-file live 2026-12-13, step 21 applied live 2026-12-13, step 22 applied live 2026-12-12, step 23 verified live 2026-12-13, step 24 applied live 2026-12-13); step 4 is source-only by design — a no-op wherever the reconcile migration has already run. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
+- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–25 are recorded applied live (step 15 verified whole-file live 2026-12-13, step 21 applied live 2026-12-13, step 22 applied live 2026-12-12, step 23 verified live 2026-12-13, step 24 applied live 2026-12-13, step 25 applied live 2026-12-15); step 4 is source-only by design — a no-op wherever the reconcile migration has already run. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
 - **Manifest drift reconciled 2026-12-13:** `supabase/migrations/20261127_executive_opportunities_next_action.sql` was on disk but in no manifest; it is now step 23 here, in `supabase/rebuild.sh`, and in `tests/helpers/pglite.mjs`, with its live status verified (see its entry).
 - **Migration tracker reality (verified 2026-12-13):** `supabase_migrations.schema_migrations` on the live project holds only 5 versions, all from 2026-11-26 (`20261126000000`, `20261126131900`, `20261126132200`, `20261126134000`, `20261126134500`). Everything after 2026-11-26 was applied outside the tracker (direct SQL via the Supabase helper), so the tracker does **not** reflect live state. This manifest is the rebuild order of record; do not infer "not applied" from a missing tracker row.
 - **Both migration directories are canonical and preserved.** New

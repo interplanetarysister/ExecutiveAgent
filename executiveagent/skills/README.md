@@ -19,10 +19,11 @@ discipline in it. The Worker never imports these files.
 | social-engineering | `social-engineering/SKILL.md` | Live | `social_engineering` |
 
 "Live" means: the `SKILL.md` is complete (no stub/placeholder), the
-skill is registered in `public.executive_skills` (see
-`supabase/migrations/20261201_register_executive_agent_skills.sql`,
-source-only until applied), and the holding agent's registry row
-carries its capability flag.
+skill is registered in `public.executive_skills` (the five knowledge
+skills via `supabase/migrations/20261201_register_executive_agent_skills.sql`,
+browser via `supabase/migrations/20261215_register_browser_skill.sql`;
+both applied live, registry verified at six enabled rows 2026-12-15),
+and the holding agent's registry row carries its capability flag.
 
 ## How the two kinds of skill differ
 
