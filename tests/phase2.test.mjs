@@ -369,15 +369,18 @@ function suite(name, worker) {
     const sent = ai.calls[0].inputs;
     assert.equal(sent.temperature, 0.7);
     assert.equal(sent.max_tokens, 512);
-    // max_messages is 4: system prompt + identity re-anchor + the last 3
-    // history messages (anchor added 2026-12-13 so identity survives the
-    // shared memory block; this seed has no memory entries).
-    assert.equal(sent.messages.length, 5);
+    // max_messages is 4: system prompt + canonical IFund facts + identity
+    // re-anchor + the last 3 history messages (facts block added
+    // 2026-12-16 so stale prompt/memory pricing cannot win; this seed has
+    // no memory entries).
+    assert.equal(sent.messages.length, 6);
     assert.equal(sent.messages[0].role, "system");
     assert.equal(sent.messages[0].content, "You are Scout, a research agent.");
-    assert.equal(sent.messages[1].role, "system");
-    assert.match(sent.messages[1].content, /^You are Scout\./);
-    assert.deepEqual(sent.messages.slice(2).map(m => m.content), ["four", "five", "six"]);
+    assert.match(sent.messages[1].content, /Premium \$4\.99\/mo/);
+    assert.match(sent.messages[1].content, /sole proprietorship \(not an S-corp\)/);
+    assert.equal(sent.messages[2].role, "system");
+    assert.match(sent.messages[2].content, /^You are Scout\./);
+    assert.deepEqual(sent.messages.slice(3).map(m => m.content), ["four", "five", "six"]);
   });
 
   test(name + ": chat maps a non-Workers-AI model name to the default model", async () => {
