@@ -354,6 +354,8 @@ test(
       // Step 25 merges the Worker-enforced browser flags.
       browser_direct: true,
       browser_request: true,
+      // Step 26 merges the Worker-enforced submissions flag.
+      application_submissions: true,
     });
     assert.equal(Number(rows[0].temperature), 0.7);
     assert.equal(rows[0].max_tokens, 4096);
@@ -571,5 +573,106 @@ test(
     );
     ({ rows } = await db.query("select id from executive.agent_memory_entries"));
     assert.equal(rows.length, 0, "clear-all empties the deck");
+  },
+);
+
+test(
+  "application submissions: manage-only RLS, slug/status constraints, flag scope",
+  { skip },
+  async (t) => {
+    const db = await rehearsedDb();
+    t.after(() => db.close());
+    await actAs(db, "postgres");
+    await db.exec(`
+      insert into auth.users (id, email) values
+        ('${OWNER}', 'owner@example.com'),
+        ('${RESEARCHER}', 'researcher@example.com'),
+        ('${OUTSIDER}', 'outsider@example.com');
+      insert into public.executive_memberships (user_id, role, active) values
+        ('${OWNER}', 'owner', true),
+        ('${RESEARCHER}', 'researcher', true);
+      insert into executive.agents (name, host, capabilities)
+      values ('Other Agent', 'cloudflare', '{}'::jsonb);
+    `);
+    let { rows } = await db.query(
+      `select name, capabilities->'application_submissions' as flag
+         from executive.agents order by name`,
+    );
+    assert.deepEqual(
+      rows.map((r) => [r.name, r.flag]),
+      [
+        ["Michelle Rogers (Base44)", null],
+        ["Michelle Rogers — Executive Agent", true],
+        ["Other Agent", null],
+      ],
+      "capabilities.application_submissions lands only on the Michelle Rogers agent",
+    );
+    ({ rows } = await db.query(
+      `select c.relrowsecurity as rls,
+              (select count(*) from pg_policies p
+                where p.schemaname = 'executive'
+                  and p.tablename = 'application_submissions') as policies,
+              has_table_privilege('anon', 'executive.application_submissions', 'select') as anon_select,
+              has_table_privilege('service_role', 'executive.application_submissions', 'insert') as service_insert
+         from pg_class c
+         join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'executive' and c.relname = 'application_submissions'`,
+    ));
+    assert.equal(rows[0].rls, true, "RLS enabled");
+    assert.equal(Number(rows[0].policies), 5, "select/insert/update/delete + service_all");
+    assert.equal(rows[0].anon_select, false, "anon holds no privilege");
+    assert.equal(rows[0].service_insert, true);
+
+    // Service role (Worker path) upserts by slug; packet > memory cap fits.
+    await actAs(db, "service_role");
+    await db.exec(`
+      insert into executive.application_submissions
+        (slug, program, status, fee_status, fee_amount, packet_content, created_via)
+      values ('example-grant-2026', 'Example Grant', 'submitted', 'free', 0,
+              repeat('x', 6000), 'agent_mcp')
+      on conflict (slug) do update set status = excluded.status;
+      insert into executive.application_submissions
+        (slug, program, status, fee_status, created_via)
+      values ('example-grant-2026', 'Example Grant', 'awarded', 'free', 'agent_mcp')
+      on conflict (slug) do update set status = excluded.status;
+    `);
+    ({ rows } = await db.query(
+      "select status, char_length(packet_content) as packet_chars from executive.application_submissions",
+    ));
+    assert.deepEqual(rows.map((r) => [r.status, Number(r.packet_chars)]), [["awarded", 6000]]);
+
+    // Owner reads; researcher/outsider/anon cannot; member insert must
+    // be owner_console, never a forged agent row.
+    await actAs(db, "authenticated", OWNER);
+    ({ rows } = await db.query("select slug from executive.application_submissions"));
+    assert.equal(rows.length, 1, "owner reads submissions");
+    assert.ok(await isRejected(db, `
+      insert into executive.application_submissions (slug, program, created_via)
+      values ('forged-2026', 'Forged', 'agent_mcp')`), "member cannot forge agent_mcp row");
+    for (const uid of [RESEARCHER, OUTSIDER]) {
+      await actAs(db, "authenticated", uid);
+      ({ rows } = await db.query("select slug from executive.application_submissions"));
+      assert.equal(rows.length, 0, "non-manage member cannot select submissions");
+    }
+    await actAs(db, "anon");
+    assert.ok(await isRejected(db, "select slug from executive.application_submissions"),
+      "anon cannot select submissions");
+
+    // Constraints reject malformed rows even for the service role.
+    await actAs(db, "service_role");
+    for (const [label, sql] of [
+      ["bad slug", `insert into executive.application_submissions (slug, program)
+        values ('Bad Slug!', 'Nope')`],
+      ["bad status", `insert into executive.application_submissions (slug, program, status)
+        values ('ok-slug', 'Nope', 'pending')`],
+      ["bad fee_status", `insert into executive.application_submissions (slug, program, fee_status)
+        values ('ok-slug', 'Nope', 'paid-ish')`],
+      ["negative fee", `insert into executive.application_submissions (slug, program, fee_amount)
+        values ('ok-slug', 'Nope', -1)`],
+      ["overlong packet", `insert into executive.application_submissions (slug, program, packet_content)
+        values ('ok-slug', 'Nope', repeat('x', 120001))`],
+    ]) {
+      assert.ok(await isRejected(db, sql), `constraint rejects ${label}`);
+    }
   },
 );

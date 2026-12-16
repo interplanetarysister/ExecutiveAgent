@@ -46,6 +46,22 @@ never drift apart.
   - `search_memory_entries` — substring search across entry
     title/detail/source, newest first (optional `kind`, `limit`;
     `memory` capability).
+  - `record_application_submission` — record/update (upsert by
+    `slug`) one grant/program application in
+    `executive.application_submissions`: program, deadline, fee,
+    status, submitted date, confirmation, full packet content,
+    video/link, outcome, source (same contract as
+    `POST /v1/agent/application-submissions`;
+    `application_submissions` capability). Recording never submits
+    or pays externally; unknown confirmations/dates stay null.
+    Migration step 26 (`20261215_application_submissions.sql`)
+    applied live 2026-12-15; tools live once the Worker redeploys.
+  - `list_application_submissions` — list recorded applications,
+    earliest deadline first (optional `status`, `limit` 1–100,
+    `include_packet`; `application_submissions` capability).
+  - `search_application_submissions` — substring search across
+    slug/program/funder/confirmation/packet/outcome/next
+    action/source (optional `status`, `limit`, `include_packet`).
 - **Owner JWT** (the owner's Supabase session token, `Authorization:
   Bearer <jwt>`; the owner must have an active `owner`/`admin` membership):
   - `agent_chat` — chat with a registered agent using its registry chat
