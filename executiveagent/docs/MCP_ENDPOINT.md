@@ -16,15 +16,22 @@ never drift apart.
 - **Agent key** (a registered agent's API key, `Authorization: Bearer <key>`):
   filing, browser, and memory tools.
   - `file_knowledge` — file one researched finding into the executive
-    knowledge base (same contract as `POST /v1/agent/knowledge`). Claim
-    `source-checked` only for a source actually opened and read; anything
-    else is filed unverified.
+    knowledge base (same contract as `POST /v1/agent/knowledge`;
+    `knowledge_entry` capability). Claim `source-checked` only for a
+    source actually opened and read; anything else is filed
+    unverified. Optional `idempotency_key`: a retry with the same key
+    resumes/replays instead of duplicating the finding.
   - `submit_research` — submit a research entry with sources for
-    verification (same contract as `POST /v1/agent/research`).
+    verification (same contract as `POST /v1/agent/research`;
+    `research_submission` capability; `owner_id` is derived
+    server-side from the active owner membership, never taken from
+    the payload). Optional `idempotency_key` as above.
   - `browser_read` — open a public page in a real browser and read it as
     Markdown (direct Browser Run read; `browser_direct` capability).
     Public pages only: no sign-in, no cookies, no interaction. Counts
-    against the shared 480-browser-seconds-per-UTC-day budget.
+    against the shared 480-browser-seconds-per-UTC-day budget,
+    reserved atomically in the database before the call and settled
+    to actual elapsed seconds after it (migration step 27).
   - `browser_screenshot` — capture a public page as a PNG stored in R2
     (`browser_direct` capability, same daily budget). Returns the R2 key.
   - `request_browser` — ask the owner to run a browser task in a full
@@ -68,7 +75,9 @@ never drift apart.
     configuration (`POST /v1/chat`). Recent memory deck entries are
     included as system context when available.
   - `verify_entry` — verify a research entry and record the verdict
-    (`POST /v1/verify`).
+    (`POST /v1/verify`). The deterministic heuristic fallback (AI
+    binding absent/unusable) is capped at trust 74 — metadata alone
+    can reach `provisional`, never `certified`.
   - `judge_submission` — judge a submission against its category criteria
     (`POST /v1/judge`). Never changes a criterion definition.
   - `list_knowledge` — list knowledge entries, newest first (optional

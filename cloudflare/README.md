@@ -68,8 +68,8 @@ were verified live 2026-12-01 with a `browser_read` /
 
 | Method + path | Auth | Purpose |
 |---|---|---|
-| `POST /v1/agent/research` | Agent bearer key (SHA-256 vs `executive.agents.api_key_hash`, active agents only) | Agent research submission: files a pending `research_entries` row plus its `research_sources`, bumps the agent's `submission_count` / `last_submission_at` |
-| `POST /v1/agent/knowledge` | Agent bearer key (same ladder as `/v1/agent/research`) | Autonomous knowledge entry: the agent files a researched finding herself — `executive.sources` (deduplicated by URL) + `executive.knowledge` + `public.executive_research` (deduplicated by `source_url`) + an audit row. Recorded as verified ONLY when the payload claims `source-checked` AND carries a `source_url`; otherwise filed unverified. Standing brief: `executiveagent/docs/AGENT_KNOWLEDGE_ENTRY.md` |
+| `POST /v1/agent/research` | Agent bearer key + `research_submission` capability | Agent research submission: files a pending `research_entries` row (owner derived server-side from the active owner membership; client `owner_id` ignored) plus its `research_sources`, bumps the agent's `submission_count` atomically. Optional `idempotency_key` resumes/replays on retry; without one a sources failure rolls the entry back |
+| `POST /v1/agent/knowledge` | Agent bearer key + `knowledge_entry` capability | Autonomous knowledge entry: the agent files a researched finding herself — `executive.sources` (deduplicated by URL) + `executive.knowledge` + `public.executive_research` (deduplicated by `source_url`) + an audit row. Recorded as verified ONLY when the payload claims `source-checked` AND carries a `source_url`; otherwise filed unverified. Standing brief: `executiveagent/docs/AGENT_KNOWLEDGE_ENTRY.md` |
 | `POST /v1/verify` | Member JWT (owner/admin, same gate as documents) | Verifier: scores an entry's sources (source_quality, corroboration, recency, claim_support), writes a `verifications` row, updates the entry's trust score/status and per-source `check_status`. Runs under the member's own JWT, so RLS applies |
 | `POST /v1/judge` | Member JWT (owner/admin) | Judge: scores a submission against its category's criteria into a draft `judgments` row. A proposed criterion change files a `criteria_change_requests` row — the judge never edits a criterion |
 | `POST /v1/chat` | Member JWT (owner/admin) | Chat proxy: a member chats with a chat-configured registry agent; the Worker calls Workers AI with the agent's system prompt, model, temperature, max_tokens, and max_messages history cap. The 20 most recent agent memory deck entries are prepended as system context under the caller's JWT, failing soft (chat unchanged) if the memory table is unavailable |
@@ -148,3 +148,41 @@ vars `SUPABASE_URL` + fresh `BUILD_SHA` declared explicitly) and
 `SUPABASE_PUBLISHABLE_KEY` is a plain-text binding on the deployed Worker —
 preserving it in place is what makes redeploy safe). Never delete a
 credential to redeploy; update in place.
+
+## Release 2026.12.16-2 (remaining repairs)
+
+Both Workers carry release marker `2026.12.16-2`. Repairs: (1) the
+direct-browser budget is reserved atomically in Postgres
+(`executive.reserve_browser_budget`, migration step 27) before each
+direct call and settled to actual seconds after it — concurrent
+calls can no longer race the 480s/day cap; the reservation is
+released if the task row cannot be recorded, and the response
+reports `budget_reserved` (false only on the pre-migration
+read-then-write fallback). (2) `knowledge_entry` and
+`research_submission` are now Worker-enforced capability gates
+(403 without the flag), and research `owner_id` is derived
+server-side from the single active owner membership — a
+client-supplied `owner_id` is never honoured. (3) Partial-write
+idempotency: `file_knowledge` / `submit_research` /
+`add_memory_entry` accept an optional `idempotency_key`; a retry
+with the same key resumes the original filing (inserting only what
+is missing) or replays it without duplicating rows, audit entries,
+or counter bumps. Without a key, a mid-sequence failure rolls back
+the primary row where safe and reports `partial`/`rolled_back`.
+Submission counters bump atomically
+(`executive.increment_agent_submissions`); browser-task completion
+is a conditional update (409 on double-complete); verify/judge
+report `partial` instead of silently dropping failed writes.
+(4) The heuristic verifier fallback is capped at trust 74
+(`provisional` at most, `certification_capped` reported) — metadata
+alone never certifies; future-dated sources no longer score as
+fresh. (5) Documents `DELETE` returns `{deleted, existed, name}` —
+deleting an absent document reports `deleted:false, existed:false`
+instead of claiming a deletion. Also fixed: the Supabase host check
+precedence bug that made it a no-op. Migration step 27
+(`20261216_remaining_repairs.sql`, additive only) must be applied
+before this release deploys. Deploy via the Cloudflare API with
+`keep_bindings:["secret_text"]` (research Worker; plain vars
+`SUPABASE_URL` + fresh `BUILD_SHA` declared explicitly) and
+`keep_bindings:["secret_text","plain_text"]` (deadline monitor).
+Never delete a credential to redeploy.

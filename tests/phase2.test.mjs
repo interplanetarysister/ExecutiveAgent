@@ -37,6 +37,7 @@ function seedDb() {
   return {
     agents: [
       { id: "agent-scout", name: "Scout", status: "active", submission_count: 2, api_key_hash: AGENT_HASH,
+        capabilities: { knowledge_entry: true, research_submission: true },
         system_prompt: "You are Scout, a research agent.", model: "@cf/meta/llama-3.1-8b-fast-v2",
         temperature: 0.7, max_tokens: 512, max_messages: 4, is_active: true },
       { id: "agent-gemini", name: "Gemini-named", status: "active", submission_count: 0, api_key_hash: null,
@@ -90,6 +91,7 @@ function fakeFetch(db) {
       return jsonRes(user);
     }
     if (u.origin === SUPABASE_URL && u.pathname === "/rest/v1/executive_memberships") {
+      if (u.searchParams.get("role") === "eq.owner") return jsonRes([{ user_id: "user-owner" }]);
       return jsonRes(MEMBERSHIPS[token] ?? []);
     }
     if (u.origin === SUPABASE_URL && u.pathname.startsWith("/rest/v1/")) {
@@ -171,6 +173,8 @@ function suite(name, worker) {
     const filed = db.research_entries.find(e => e.id === body.id);
     assert.equal(filed.agent_id, "agent-scout");
     assert.equal(filed.agent_name, "Scout");
+    assert.equal(filed.owner_id, "user-owner", "owner_id derived from the active owner membership");
+    assert.equal(body.owner_id, "user-owner");
     assert.equal(filed.status, "pending");
     const filedSources = db.research_sources.filter(s => s.entry_id === body.id);
     assert.equal(filedSources.length, 2);
@@ -250,13 +254,15 @@ function suite(name, worker) {
     const body = await res.json();
     assert.equal(body.model, "heuristic-fallback");
     assert.deepEqual(body.dimensions, { source_quality: 100, corroboration: 90, recency: 100, claim_support: 50 });
-    assert.equal(body.trust_score, 85);
-    assert.equal(body.verdict, "certified");
+    assert.equal(body.trust_score, 74, "heuristic fallback is capped below certification");
+    assert.equal(body.raw_trust_score, 85);
+    assert.equal(body.certification_capped, true);
+    assert.equal(body.verdict, "provisional");
     assert.equal(db.verifications.length, 1);
     assert.equal(db.verifications[0].verifier, "SIGIL Validity Verifier");
     const entry = db.research_entries.find(e => e.id === "entry-1");
-    assert.equal(entry.status, "certified");
-    assert.equal(entry.trust_score, 85);
+    assert.equal(entry.status, "provisional");
+    assert.equal(entry.trust_score, 74);
   });
 
   test(name + ": verifier uses Workers AI output when the binding answers with JSON", async () => {
@@ -285,7 +291,7 @@ function suite(name, worker) {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.model, "heuristic-fallback");
-    assert.equal(body.trust_score, 85);
+    assert.equal(body.trust_score, 74);
   });
 
   test(name + ": verifier on a missing entry is 404", async () => {

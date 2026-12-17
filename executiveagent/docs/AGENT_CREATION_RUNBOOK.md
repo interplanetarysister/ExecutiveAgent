@@ -186,12 +186,17 @@ wholesale. Know which kind each flag is:
 - **Worker-enforced gates** — without the flag the route returns 403:
   `browser_direct` (direct browser read/screenshot),
   `browser_request` (file/poll owner browser tasks), `memory`
-  (shared memory deck add/list/search).
+  (shared memory deck add/list/search), `application_submissions`
+  (application record/list/search/get), and — since release
+  2026.12.16-2 — `knowledge_entry` (`POST /v1/agent/knowledge` /
+  `file_knowledge`) and `research_submission`
+  (`POST /v1/agent/research` / `submit_research`). Research filings
+  derive `owner_id` server-side from the single active owner
+  membership; a client-supplied `owner_id` is ignored.
 - **Registry records** — the Worker does not check them; they record
   what the agent holds and the discipline lives in the skill/brief:
-  `knowledge_entry`, `research_submission`, and the knowledge-skill
-  flags (`business_law`, `economics`, `investing`, `psychology`,
-  `social_engineering`).
+  the knowledge-skill flags (`business_law`, `economics`,
+  `investing`, `psychology`, `social_engineering`).
 
 Grant least privilege by role. The precedent: the seven specialists
 hold filing-only capabilities (`knowledge_entry`,

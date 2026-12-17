@@ -388,6 +388,31 @@ which applies exactly this manifest.
   on the Executive Agent row. The Worker routes/tools additionally
   need the Worker redeploy to go live.
 
+### 27. `supabase/migrations/20261216_remaining_repairs.sql`
+
+- **Purpose:** Remaining-repairs release 2026.12.16-2 database half,
+  additive only. Adds `executive.reserve_browser_budget(date,int,int)`
+  and `executive.settle_browser_budget(date,int)` (atomic
+  reserve/settle for the 480 browser-seconds/day cap, replacing the
+  Worker's read-then-write race),
+  `executive.increment_agent_submissions(uuid)` (atomic counter
+  bump), and idempotency keys for the multi-row filing paths:
+  `research_entries.idempotency_key`, `knowledge.agent_id` +
+  `knowledge.idempotency_key`, and
+  `agent_memory_entries.idempotency_key`, each with a partial unique
+  index on (agent, key) where the key is not null. RPC execute is
+  granted to `service_role` only (revoked from public/anon/
+  authenticated). No existing row changes; no credential touched.
+- **Prerequisites:** Core schema (step 1), research vault (step 14),
+  browser tables (step 19), memory entries (step 22). Apply BEFORE
+  deploying Worker release 2026.12.16-2; the Worker degrades to the
+  old budget path if the reserve RPC is absent, but knowledge filing
+  writes `knowledge.agent_id` and needs the column.
+- **Header status:** Applied live 2026-12-16 (owner go-ahead for the
+  remaining-repairs track); verified after apply (functions present,
+  reserve/settle round trip, columns + partial unique indexes
+  present). Idempotent, safe to re-apply.
+
 ## DO NOT APPLY
 
 ### `executiveagent/supabase/migrations/20231123_init.sql`
@@ -409,7 +434,7 @@ which applies exactly this manifest.
   database, conditioned on Supabase verified email identity and an
   owner-only allowlist. Do not put owner addresses or API secrets in this
   public repository.
-- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–26 are recorded applied live (step 15 verified whole-file live 2026-12-13, step 21 applied live 2026-12-13, step 22 applied live 2026-12-12, step 23 verified live 2026-12-13, step 24 applied live 2026-12-13, step 25 applied live 2026-12-15, step 26 applied live 2026-12-15); step 4 is source-only by design — a no-op wherever the reconcile migration has already run. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
+- **Live-applied status is per-step in each entry above**, taken from the file's own header and the verification notes cited there. Steps 1–3, 5–27 are recorded applied live (step 15 verified whole-file live 2026-12-13, step 21 applied live 2026-12-13, step 22 applied live 2026-12-12, step 23 verified live 2026-12-13, step 24 applied live 2026-12-13, step 25 applied live 2026-12-15, step 26 applied live 2026-12-15, step 27 applied live 2026-12-16); step 4 is source-only by design — a no-op wherever the reconcile migration has already run. Nothing in this repository independently re-verifies the live project's current state beyond the headers and the live checks cited in each entry.
 - **Manifest drift reconciled 2026-12-13:** `supabase/migrations/20261127_executive_opportunities_next_action.sql` was on disk but in no manifest; it is now step 23 here, in `supabase/rebuild.sh`, and in `tests/helpers/pglite.mjs`, with its live status verified (see its entry).
 - **Migration tracker reality (verified 2026-12-13):** `supabase_migrations.schema_migrations` on the live project holds only 5 versions, all from 2026-11-26 (`20261126000000`, `20261126131900`, `20261126132200`, `20261126134000`, `20261126134500`). Everything after 2026-11-26 was applied outside the tracker (direct SQL via the Supabase helper), so the tracker does **not** reflect live state. This manifest is the rebuild order of record; do not infer "not applied" from a missing tracker row.
 - **Both migration directories are canonical and preserved.** New
