@@ -1115,12 +1115,12 @@ async function agents(app) {
   const box = card("Agents — registry", el("div", { class: "muted", text: "Loading…" }));
   app.append(box);
   const { data, error } = await exec().from("agents")
-    .select("id,name,role,host,category,status,purpose,runtime,model,system_prompt,submission_count,last_submission_at,is_active")
+    .select("id,name,role,host,category,status,purpose,runtime,model,system_prompt,submission_count,last_submission_at,is_active,capabilities")
     .order("sort_order").order("name").limit(100);
   box.textContent = ""; box.append(el("h2", { text: "Agents — registry" }));
   if (error) fail(box, error);
-  else box.append(table(["agent", "purpose", "runtime / host", "category", "status", "submissions", "model"],
-    (data || []).map(a => [registryAgentLabel(a), s(a.purpose || a.role || ""), s([a.runtime, a.host].filter(Boolean).join(" · ")), s(a.category || ""), a.status + (a.is_active === false ? " (chat off)" : ""), a.submission_count ?? 0, s(a.model || "")]),
+  else box.append(table(["agent", "purpose", "runtime / host", "category", "status", "submissions", "model", "write capabilities"],
+    (data || []).map(a => [registryAgentLabel(a), s(a.purpose || a.role || ""), s([a.runtime, a.host].filter(Boolean).join(" · ")), s(a.category || ""), a.status + (a.is_active === false ? " (chat off)" : ""), a.submission_count ?? 0, s(a.model || ""), s(Object.entries(a.capabilities || {}).filter(([, v]) => v === true).map(([k]) => k).join(", ") || "baseline write set")]),
     "No agents registered yet."));
   box.append(el("div", { class: "muted", style: "margin-top:10px", text: "Routing: REACH is the front desk for outreach, connections & discovery. DISCOVER is the specialist behind REACH — it stays in this registry with its own row, key and audit history, and is not offered as a separate chat peer." }));
   box.append(el("div", { class: "muted", style: "margin-top:10px", text: "Registry entries are the agents that file research (Veritas Version B). An entry may also carry chat configuration (Version A: category, model, system prompt) for agents members can talk to. API keys are never shown or stored here in clear text — only a SHA-256 hash is kept, set outside the console." }));
@@ -1141,7 +1141,12 @@ async function agents(app) {
         const { error } = await exec().from("agents").insert({
           name, purpose: $("#aPurpose").value.trim() || null, runtime: $("#aRuntime").value.trim() || null,
           category: $("#aCategory").value || null, ...(model ? { model } : {}),
-          system_prompt: $("#aPrompt").value.trim() || null
+          system_prompt: $("#aPrompt").value.trim() || null,
+          // Owner directive 2026-12-17: no agent is read-only. New agents
+          // start with the baseline write set on the cloudflare host.
+          host: "cloudflare", status: "active",
+          role: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "agent",
+          capabilities: { knowledge_entry: true, research_submission: true, browser_direct: true, browser_request: true, memory: true, application_submissions: true }
         });
         if (error) return alert(error.message);
         render("agents");

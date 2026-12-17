@@ -57,6 +57,7 @@ MIGRATIONS=(
   "supabase/migrations/20261215_application_submissions.sql"
   "supabase/migrations/20261216_remaining_repairs.sql"
   "supabase/migrations/20261217_ifund_growth_desk.sql"
+  "supabase/migrations/20261217_agent_write_capabilities.sql"
 )
 
 total="${#MIGRATIONS[@]}"

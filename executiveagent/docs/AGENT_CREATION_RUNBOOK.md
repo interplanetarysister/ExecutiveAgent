@@ -198,12 +198,20 @@ wholesale. Know which kind each flag is:
   the knowledge-skill flags (`business_law`, `economics`,
   `investing`, `psychology`, `social_engineering`).
 
-Grant least privilege by role. The precedent: the seven specialists
-hold filing-only capabilities (`knowledge_entry`,
-`research_submission`) and deliberately **no** browser flags — they
-route browser work through REACH, LINK, and PULSE; NEXUS never
-browses. Only the Executive Agent holds `memory`. Verify both ways:
-a permitted tool succeeds, a non-granted gated tool returns 403.
+Baseline write set (owner directive 2026-12-17, migration step 29,
+release 2026.12.17-1): **no agent is read-only.** Every active agent
+holds `knowledge_entry`, `research_submission`, `browser_direct`,
+`browser_request`, `memory`, and `application_submissions`; what an
+agent writes is scoped by its role and the user's direction, not by
+withholding the write path. The column default and console
+registration give new agents the same set. This supersedes the former
+least-privilege split (filing-only specialists, browse-only
+LINK/PULSE/REACH, Executive-only `memory`). Money/publish checkpoints
+are unchanged: application recording never submits or pays externally,
+direct browser reads public pages only within the shared daily budget,
+and state-changing browser work requires owner approval. Verify both
+ways: a permitted tool succeeds, and `tools/list` advertises only the
+tools the calling agent can use.
 
 ### 7. Skill file (if the agent holds a skill)
 

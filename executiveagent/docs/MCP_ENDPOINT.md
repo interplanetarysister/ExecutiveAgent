@@ -13,6 +13,14 @@ never drift apart.
 
 ## Auth — two modes, two tool sets
 
+`tools/list` is capability-filtered for agent keys (release
+2026.12.17-1): an agent only sees tools its capability flags allow
+(`browser_task_status` is ungated and always listed). Since migration
+step 29 every active agent holds the baseline write set
+(`knowledge_entry`, `research_submission`, `browser_direct`,
+`browser_request`, `memory`, `application_submissions`) — no agent is
+read-only.
+
 - **Agent key** (a registered agent's API key, `Authorization: Bearer <key>`):
   filing, browser, and memory tools.
   - `file_knowledge` — file one researched finding into the executive
