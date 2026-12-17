@@ -16,5 +16,12 @@
   "account_id": "ab53799fa1a2189dd6aee605504c9fa4",
   "triggers": { "crons": ["*/30 * * * *"] },
   "vars": { "SUPABASE_URL": "https://bimmfmydbmooarobilsq.supabase.co" },
-  "observability": { "enabled": true, "head_sampling_rate": 1 }
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1, "persist": true, "invocation_logs": true },
+    "traces": { "enabled": true, "persist": true, "head_sampling_rate": 0.1 },
+    "issues": { "enabled": true }
+  }
 }
