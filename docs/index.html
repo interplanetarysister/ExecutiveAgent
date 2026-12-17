@@ -43,6 +43,14 @@
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   @media(max-width:760px){.grid2{grid-template-columns:1fr}}
   @media(max-width:620px){th:nth-child(n+4),td:nth-child(n+4){display:none}}
+  .growth-stack{display:grid;gap:12px;min-width:0}
+  .growth-item{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-wrap:anywhere}
+  .growth-item h3{margin:0;color:var(--text);font-size:15px;text-transform:none;letter-spacing:normal}
+  .growth-item p{white-space:pre-wrap;margin:8px 0}
+  .growth-form{display:grid;gap:10px;max-width:640px;min-width:0}
+  .growth-form label{display:grid;gap:4px}
+  .growth-form input,.growth-form textarea{width:100%;min-width:0}
+  .growth-form button,.growth-reload{width:fit-content;min-height:44px}
   #printArea{display:none}
   @media print{
     header,nav,main,#gate{display:none!important}
@@ -92,6 +100,8 @@
 <section id="printArea"></section>
 
 <script type="module">
+import { renderGrowth, renderApplications, GROWTH_DESKS } from "./ifund-growth.mjs";
+
 const CFG = { supabaseUrl: "https://bimmfmydbmooarobilsq.supabase.co", anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJpbW1mbXlkYm1vb2Fyb2JpbHNxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU1NjE5MjksImV4cCI6MjExMTEzNzkyOX0.U716FAEBnA8-TsZj8694zt1hjVB9Nm6khHJxnrsD-q4" };
 const WORKER = "https://executive-agent-research.michelle-rogers-executive.workers.dev";
 const INITIAL_HASH = new URLSearchParams(location.hash.replace(/^#/, ""));
@@ -262,17 +272,20 @@ $("#signout").onclick = async () => { await sb.auth.signOut(); location.reload()
 
 const TABS = [["overview", "Overview"], ["tasks", "Tasks"], ["funding", "Funding"],
   ["relationships", "Relationships"], ["appointments", "Appointments & correspondence"], ["agents", "Agents"], ["knowledge", "Knowledge"],
-  ["research", "Research"], ["schedule", "Schedule"], ["awards", "Awards"], ["judging", "Judging"], ["certified", "Certified"], ["documents", "Documents"], ["account", "Account"]];
+  ["research", "Research"], ["marketing", "IFund Marketing"], ["schedule", "Schedule"], ["awards", "Awards"], ["judging", "Judging"], ["certified", "Certified"], ["documents", "Documents"], ["account", "Account"]];
 function buildTabs() {
   const nav = $("#tabs"); nav.textContent = "";
-  for (const [id, label] of TABS) nav.append(el("button", { text: label, "aria-selected": String(id === "overview"), onclick: () => render(id) }));
+  for (const [id, label] of TABS) {
+    if (id === "marketing" && !canManage()) continue;
+    nav.append(el("button", { text: label, "aria-selected": String(id === "overview"), onclick: () => render(id) }));
+  }
 }
 function render(id) {
   currentTab = id;
   const label = (TABS.find(t => t[0] === id) || TABS[0])[1];
   document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", String(b.textContent === label)));
   const app = $("#app"); app.textContent = "";
-  const fn = { overview, tasks, funding, relationships, appointments, agents, knowledge, research, schedule, awards, judging, certified, documents, account }[id] || overview;
+  const fn = { overview, tasks, funding, relationships, appointments, agents, knowledge, research, marketing, schedule, awards, judging, certified, documents, account }[id] || overview;
   fn(app).catch(e => app.append(el("div", { class: "err", text: "Could not render: " + (e.message || e) })));
 }
 function card(title, kids) { return el("div", { class: "card" }, [el("h2", { text: title }), ...[].concat(kids)]); }
@@ -412,7 +425,36 @@ async function tasks(app) {
   box.append(el("div", { class: "muted", text: "Add a task" }), form);
 }
 
+function growthDesk(key, app) {
+  if (!canManage() || !me?.id) return;
+  const owner = me.id;
+  const previousTab = currentTab;
+  // Append before awaiting; updates stay in this detached subtree after a
+  // tab switch instead of painting private results into the new tab.
+  const shell = card(GROWTH_DESKS[key].heading, []);
+  app.append(shell);
+  return renderGrowth(shell, {
+    key, owner, db: exec(), el, day,
+    stillCurrent: () => currentTab === previousTab && me?.id === owner && shell.isConnected,
+  });
+}
+
+async function marketing(app) {
+  await growthDesk("marketing", app);
+}
+
 async function funding(app) {
+  // Application tracking and research notes never feed received-funds totals.
+  if (canManage()) {
+    const applications = card("Grant applications", []);
+    app.append(applications);
+    const owner = me.id;
+    void renderApplications(applications, {
+      db: exec(), el, day,
+      stillCurrent: () => currentTab === "funding" && me?.id === owner && applications.isConnected,
+    });
+    void growthDesk("funding", app);
+  }
   const box = card("Funding", el("div", { class: "muted", text: "Loading…" }));
   app.append(box);
   const [rec, pipe, opps, comms] = await Promise.all([

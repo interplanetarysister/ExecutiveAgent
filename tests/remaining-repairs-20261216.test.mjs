@@ -45,7 +45,7 @@ function seedDb() {
     research_entries: [], research_sources: [], sources: [], knowledge: [],
     executive_research: [], audit_log: [], agent_memory_entries: [],
     browser_tasks: [], browser_usage_daily: [],
-    failResearchSources: false, failExecutiveResearchInsert: false, failBrowserTasks: false,
+    noOwner: false, failResearchSources: false, failExecutiveResearchInsert: false, failBrowserTasks: false,
   };
 }
 
@@ -61,7 +61,7 @@ function fakeFetch(db) {
       return jsonRes(user);
     }
     if (u.origin === SUPABASE_URL && u.pathname === "/rest/v1/executive_memberships") {
-      if (u.searchParams.get("role") === "eq.owner") return jsonRes([{ user_id: "user-owner" }]);
+      if (u.searchParams.get("role") === "eq.owner") return jsonRes(db.noOwner ? [] : [{ user_id: "user-owner" }]);
       return jsonRes([{ role: "owner", active: true }]);
     }
     if (u.origin === SUPABASE_URL && u.pathname.startsWith("/rest/v1/rpc/")) {
@@ -216,6 +216,27 @@ function suite(name, worker) {
     assert.equal(body.owner_id, "user-owner");
     assert.equal(db.research_entries[0].owner_id, "user-owner");
     assert.ok(db.research_sources.every(s => s.owner_id === "user-owner"));
+  });
+
+  test(name + ": private growth filing requires a real owner and the right specialist scope", async () => {
+    const db = seedDb();
+    db.agents[0].capabilities.ifund_marketing_only = true;
+    const send = (topic, key = FULL_KEY) => call(req("/v1/agent/research", {
+      key, body: { ...ENTRY, topic, idempotency_key: "growth-key-20261217" }
+    }), makeEnv(), db);
+    assert.equal((await send("ifund-funding-scout")).status, 403);
+    assert.equal((await send("general-research")).status, 403);
+    db.noOwner = true;
+    assert.equal((await send("ifund-marketing-progress")).status, 409);
+    assert.equal(db.research_entries.length, 0);
+    db.noOwner = false;
+    assert.equal((await send(" ifund-marketing-progress ")).status, 201);
+    assert.equal((await send("ifund-marketing-progress")).status, 200);
+    delete db.agents[0].capabilities.ifund_marketing_only;
+    assert.equal((await send("ifund-funding-scout")).status, 409);
+    assert.equal((await send("general-research")).status, 409);
+    assert.equal(db.research_entries.length, 1);
+    assert.equal(db.research_entries[0].owner_id, "user-owner");
   });
 
   test(name + ": research idempotency — replay does not duplicate or double-count", async () => {
