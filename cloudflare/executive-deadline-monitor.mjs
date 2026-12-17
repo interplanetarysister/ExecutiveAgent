@@ -2,7 +2,7 @@
  * Michelle Rogers Executive — scheduled deadline monitor.
  * No owner access token, Supabase service role, or browser credential is used.
  */
-const RELEASE = "2026.12.17-1";
+const RELEASE = "2026.12.17-2";
 const json = (obj,status=200,extraHeaders) => new Response(JSON.stringify(
   obj && typeof obj === "object" && typeof obj.error === "string" && !obj.code
     ? { ...obj, code: status === 404 ? "not_found" : status === 405 ? "method_not_allowed" : "error" } : obj),{
@@ -12,10 +12,11 @@ export default {
   async fetch(request, env) {
     const url=new URL(request.url);
     if(url.pathname==="/health") {
-      if(request.method!=="GET") return json({error:"Method not allowed"},405,{allow:"GET"});
-      return json({service:"executive-deadline-monitor",status:"ok",release:RELEASE,
+      if(!["GET","HEAD"].includes(request.method)) return json({error:"Method not allowed"},405,{allow:"GET, HEAD"});
+      const health=json({service:"executive-deadline-monitor",status:"ok",release:RELEASE,
         configured:{supabase:!!env?.SUPABASE_URL,scheduler_token:!!env?.EXECUTIVE_SCHEDULER_TOKEN,publishable_key:!!env?.SUPABASE_PUBLISHABLE_KEY},
         schedule:"*/30 * * * *",time:new Date().toISOString()});
+      return request.method==="HEAD" ? new Response(null,{status:health.status,headers:health.headers}) : health;
     }
     return json({error:"Not found"},404);
   },

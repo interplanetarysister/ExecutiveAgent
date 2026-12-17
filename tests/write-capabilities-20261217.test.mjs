@@ -1,4 +1,4 @@
-// Write-capability repairs (2026-12-17, release 2026.12.17-1): baseline
+// Write-capability repairs (2026-12-17, release 2026.12.17-2): baseline
 // write grant for all agents (migration step 29), capability-filtered
 // MCP tools/list, new-agent default in console + column default.
 // No network, no secrets.
@@ -18,9 +18,9 @@ test("both Worker copies are byte-identical and carry the new release", () => {
   assert.equal(read("cloudflare/executive-agent-research.mjs"),
     read("executiveagent/src/research-worker.mjs"));
   assert.match(read("cloudflare/executive-agent-research.mjs"),
-    /const RELEASE = "2026\.12\.17-1"/);
+    /const RELEASE = "2026\.12\.17-2"/);
   assert.match(read("cloudflare/executive-deadline-monitor.mjs"),
-    /const RELEASE = "2026\.12\.17-1"/);
+    /const RELEASE = "2026\.12\.17-2"/);
 });
 
 test("step 29 grants the baseline to all 11 roles, merge-preserve, new default", () => {

@@ -12,9 +12,9 @@ const req = (path, init = {}) => new Request("https://worker.test" + path, init)
 test("health carries release, configured booleans, release header", async () => {
   const res = await worker.fetch(req("/health"), env);
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get("x-executive-worker-release"), "2026.12.17-1");
+  assert.equal(res.headers.get("x-executive-worker-release"), "2026.12.17-2");
   const body = await res.json();
-  assert.equal(body.release, "2026.12.17-1");
+  assert.equal(body.release, "2026.12.17-2");
   assert.equal(body.configured.storage, true);
   assert.equal(body.configured.github_token, false);
   assert.equal(body.configured.agent_access, false);
@@ -23,7 +23,7 @@ test("health carries release, configured booleans, release header", async () => 
 test("health POST is 405 with Allow and structured code", async () => {
   const res = await worker.fetch(req("/health", { method: "POST" }), env);
   assert.equal(res.status, 405);
-  assert.equal(res.headers.get("allow"), "GET");
+  assert.equal(res.headers.get("allow"), "GET, HEAD");
   assert.equal((await res.json()).code, "method_not_allowed");
 });
 
@@ -57,12 +57,12 @@ test("deadline health enriched; POST 405; unknown 404 code", async () => {
   const res = await deadline.fetch(req("/health"), denv);
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.equal(body.release, "2026.12.17-1");
+  assert.equal(body.release, "2026.12.17-2");
   assert.equal(body.configured.scheduler_token, true);
   assert.equal(body.schedule, "*/30 * * * *");
   const post = await deadline.fetch(req("/health", { method: "POST" }), denv);
   assert.equal(post.status, 405);
-  assert.equal(post.headers.get("allow"), "GET");
+  assert.equal(post.headers.get("allow"), "GET, HEAD");
   const nf = await deadline.fetch(req("/nope"), denv);
   assert.equal((await nf.json()).code, "not_found");
 });

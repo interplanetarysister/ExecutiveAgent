@@ -206,3 +206,19 @@ checkpoints unchanged. Deploy via the Cloudflare API with
 `SUPABASE_URL` + fresh `BUILD_SHA` declared explicitly) and
 `keep_bindings:["secret_text","plain_text"]` (deadline monitor).
 Never delete a credential to redeploy.
+
+## Release 2026.12.17-2 (audit repairs)
+
+Both Workers carry release marker `2026.12.17-2`. Audit of #17/#18/#21/#22
+repairs: direct-browser URL validation rejects trailing-dot localhost,
+single-label intranet and metadata hosts; an unverified knowledge
+re-filing can no longer downgrade/overwrite a verified research record
+for the same source; documents PUT streams with the 10 MiB cap instead
+of buffering unboundedly; console registry shows `none` (not the
+baseline set) for agents without capabilities; `/health` answers HEAD
+on both Workers. No migration, no binding or checkpoint change. Deploy
+via the Cloudflare API with `keep_bindings:["secret_text"]` (research
+Worker; plain vars `SUPABASE_URL` + fresh `BUILD_SHA` declared
+explicitly) and `keep_bindings:["secret_text","plain_text"]` (deadline
+monitor), full observability block declared. Never delete a credential
+to redeploy.
