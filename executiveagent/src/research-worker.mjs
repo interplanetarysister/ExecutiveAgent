@@ -11,7 +11,7 @@
  * deterministic heuristics when it is not. No R2 S3 key or Cloudflare
  * management token is needed.
  */
-const RELEASE = "2026.12.17-1";
+const RELEASE = "2026.12.17-2";
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; sandbox", "x-executive-worker-release": RELEASE };
 const allowedTypes = new Set(["application/pdf","text/plain","text/markdown","application/json"]);
 const ERROR_CODES = {400:"invalid_request",401:"unauthorized",403:"forbidden",404:"not_found",405:"method_not_allowed",409:"conflict",413:"payload_too_large",415:"unsupported_media_type",429:"rate_limited",502:"upstream_error",503:"not_configured"};
@@ -548,16 +548,21 @@ async function agentKnowledge(request, env) {
   let researchId = null;
   let deduped = false;
   if (sourceUrl) {
-    const existing = await serviceRest(env, { table: "executive_research", schema: "public", query: "source_url=" + eq(sourceUrl) + "&select=id" });
+    const existing = await serviceRest(env, { table: "executive_research", schema: "public", query: "source_url=" + eq(sourceUrl) + "&select=id,verified" });
     if (!existing.ok) return json({ error: "Research lookup unavailable", knowledge_id: knowledge.id, partial: true }, 502);
     const foundResearch = Array.isArray(existing.data) ? existing.data[0] : null;
     if (foundResearch) {
       deduped = true;
       researchId = foundResearch.id;
-      const upd = await serviceRest(env, { table: "executive_research", schema: "public", method: "PATCH", query: "id=" + eq(researchId), body: {
-        title: p.title.trim(), summary: p.summary.trim(), verified, provenance, retrieved_at: now, updated_at: now,
-      } });
-      if (!upd.ok) return json({ error: "Could not refresh the existing research record", knowledge_id: knowledge.id, research_id: researchId, partial: true }, 502);
+      // Never let a later unverified re-filing downgrade or overwrite a
+      // verified record for the same source (baseline write access means
+      // any agent can re-file a source another agent verified).
+      if (verified || foundResearch.verified !== true) {
+        const upd = await serviceRest(env, { table: "executive_research", schema: "public", method: "PATCH", query: "id=" + eq(researchId), body: {
+          title: p.title.trim(), summary: p.summary.trim(), verified, provenance, retrieved_at: now, updated_at: now,
+        } });
+        if (!upd.ok) return json({ error: "Could not refresh the existing research record", knowledge_id: knowledge.id, research_id: researchId, partial: true }, 502);
+      }
     }
   }
   if (!researchId) {
@@ -950,8 +955,9 @@ function validBrowserUrl(raw) {
   if (!["http:", "https:"].includes(u.protocol)) return null;
   if (u.username || u.password) return null;
   if (u.port && u.port !== "80" && u.port !== "443") return null;
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return null;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")
+      || host === "metadata" || host === "metadata.google.internal" || (!host.includes(".") && !host.includes(":"))) return null;
   if (host.includes(":")) {
     // IPv6: only global unicast outside documentation/ULA/link-local/mapped.
     if (!/^[23]/.test(host) || host.startsWith("2001:db8")) return null;
@@ -1595,8 +1601,9 @@ async function handleMcp(request, env) {
 async function handle(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health") {
-      if (request.method !== "GET") return methodNotAllowed("GET");
-      return json({service:"executive-agent-research",status:env.RESEARCH_BUCKET?"ok":"storage-unavailable",release:RELEASE,build:typeof env.BUILD_SHA==="string"&&env.BUILD_SHA?env.BUILD_SHA:"unknown",configured:{storage:!!env.RESEARCH_BUCKET,ai:!!(env.AI&&typeof env.AI.run==="function"),browser:!!(env.BROWSER&&typeof env.BROWSER.quickAction==="function"),supabase:!!(env.SUPABASE_URL&&env.SUPABASE_PUBLISHABLE_KEY),agent_access:!!env[SERVICE_KEY_ENV],github_token:!!env.GITHUB_TOKEN},time:new Date().toISOString()});
+      if (!["GET","HEAD"].includes(request.method)) return methodNotAllowed("GET, HEAD");
+      const health = json({service:"executive-agent-research",status:env.RESEARCH_BUCKET?"ok":"storage-unavailable",release:RELEASE,build:typeof env.BUILD_SHA==="string"&&env.BUILD_SHA?env.BUILD_SHA:"unknown",configured:{storage:!!env.RESEARCH_BUCKET,ai:!!(env.AI&&typeof env.AI.run==="function"),browser:!!(env.BROWSER&&typeof env.BROWSER.quickAction==="function"),supabase:!!(env.SUPABASE_URL&&env.SUPABASE_PUBLISHABLE_KEY),agent_access:!!env[SERVICE_KEY_ENV],github_token:!!env.GITHUB_TOKEN},time:new Date().toISOString()});
+      return request.method === "HEAD" ? new Response(null,{status:health.status,headers:health.headers}) : health;
     }
     if (url.pathname === "/v1/agent/research") {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -1694,8 +1701,27 @@ async function handle(request, env) {
       const max = 10 * 1024 * 1024;
       const declared = request.headers.get("content-length");
       if (declared && (!/^\d+$/.test(declared) || Number(declared)>max)) return json({error:"Document too large"},413);
-      const data = await request.arrayBuffer();
-      if (data.byteLength > max) return json({error:"Document too large"},413);
+      // Stream with a hard cap: a chunked body without content-length
+      // must not buffer unboundedly before the 413.
+      const chunks = []; let total = 0;
+      if (request.body && typeof request.body.getReader === "function") {
+        const reader = request.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > max) { try { await reader.cancel(); } catch { /* already closed */ } return json({error:"Document too large"},413); }
+          chunks.push(value);
+        }
+      } else {
+        const buf = new Uint8Array(await request.arrayBuffer());
+        total = buf.byteLength;
+        if (total > max) return json({error:"Document too large"},413);
+        chunks.push(buf);
+      }
+      const data = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
       await env.RESEARCH_BUCKET.put(objectKey,data,{httpMetadata:{contentType:type},customMetadata:{owner:user.id}});
       return json({stored:true,name:key,size:data.byteLength},201);
     }
