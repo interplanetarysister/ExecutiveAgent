@@ -30,7 +30,7 @@ const SOURCE_URL = "https://ocw.mit.edu/courses/6-100l";
 function seedDb() {
   return {
     agents: [
-      { id: "agent-michelle", name: "Michelle Rogers — Executive Agent", status: "active", submission_count: 5, api_key_hash: AGENT_HASH },
+      { id: "agent-michelle", name: "Michelle Rogers — Executive Agent", status: "active", submission_count: 5, api_key_hash: AGENT_HASH, capabilities: { knowledge_entry: true, research_submission: true } },
       { id: "agent-paused", name: "Paused", status: "paused", submission_count: 0, api_key_hash: PAUSED_HASH },
       { id: "agent-revoked", name: "Revoked", status: "revoked", submission_count: 0, api_key_hash: REVOKED_HASH },
     ],

@@ -11,7 +11,7 @@
  * deterministic heuristics when it is not. No R2 S3 key or Cloudflare
  * management token is needed.
  */
-const RELEASE = "2026.12.16-1";
+const RELEASE = "2026.12.16-2";
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; sandbox", "x-executive-worker-release": RELEASE };
 const allowedTypes = new Set(["application/pdf","text/plain","text/markdown","application/json"]);
 const ERROR_CODES = {400:"invalid_request",401:"unauthorized",403:"forbidden",404:"not_found",405:"method_not_allowed",409:"conflict",413:"payload_too_large",415:"unsupported_media_type",429:"rate_limited",502:"upstream_error",503:"not_configured"};
@@ -66,7 +66,7 @@ async function authenticate(request, env) {
   }
   let base;
   try { base = new URL(String(env.SUPABASE_URL).trim()); } catch { return { error: json({error: "Invalid authentication configuration"}, 503) }; }
-  if (base.protocol !== "https:" || !base.hostname === "bimmfmydbmooarobilsq.supabase.co" || base.pathname !== "/") {
+  if (base.protocol !== "https:" || base.hostname !== "bimmfmydbmooarobilsq.supabase.co" || base.pathname !== "/") {
     return { error: json({error: "Invalid authentication configuration"}, 503) };
   }
   try {
@@ -125,7 +125,7 @@ function supabaseBase(env) {
   if (!env.SUPABASE_URL) return null;
   let base;
   try { base = new URL(String(env.SUPABASE_URL).trim()); } catch { return null; }
-  if (base.protocol !== "https:" || !base.hostname === "bimmfmydbmooarobilsq.supabase.co" || base.pathname !== "/") return null;
+  if (base.protocol !== "https:" || base.hostname !== "bimmfmydbmooarobilsq.supabase.co" || base.pathname !== "/") return null;
   return base;
 }
 
@@ -158,6 +158,39 @@ async function supabaseRest(env, { table, method = "GET", query = "", key, token
 
 const serviceRest = (env, opts) => supabaseRest(env, { ...opts, key: env[SERVICE_KEY_ENV] });
 const memberRest = (env, token, opts) => supabaseRest(env, { ...opts, key: env.SUPABASE_PUBLISHABLE_KEY, token });
+// PostgREST RPC in the executive schema (migration step 27 functions).
+const serviceRpc = (env, fn, args) => serviceRest(env, { table: "rpc/" + fn, method: "POST", body: args });
+
+// Capability gates are server-enforced for every filing path: the flag
+// in executive.agents.capabilities must be exactly true.
+function agentCapable(agent, flag) {
+  const caps = agent && agent.capabilities && typeof agent.capabilities === "object" ? agent.capabilities : {};
+  return caps[flag] === true;
+}
+
+// Optional client idempotency key for the multi-row filing paths. A
+// retry with the same key resumes/replays the original filing instead
+// of duplicating it (partial unique indexes, migration step 27).
+// Returns the key, null when absent, undefined when present-but-invalid.
+function idempotencyKey(p) {
+  if (p.idempotency_key == null) return null;
+  if (typeof p.idempotency_key !== "string"
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,199}$/.test(p.idempotency_key)) return undefined;
+  return p.idempotency_key;
+}
+
+// Bump the agent submission counter atomically (step-27 RPC). Falls
+// back to the old read-then-write PATCH only when the RPC is absent
+// (404, migration not applied yet); any other failure is reported,
+// never silently retried into a double count.
+async function bumpSubmissionCount(env, agent) {
+  const rpc = await serviceRpc(env, "increment_agent_submissions", { p_agent_id: agent.id });
+  if (rpc.ok && typeof rpc.data === "number") return { ok: true, count: rpc.data, status: rpc.status };
+  if (rpc.status !== 404) return { ok: false, count: (agent.submission_count ?? 0) + 1, status: rpc.status };
+  const count = (agent.submission_count ?? 0) + 1;
+  const res = await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: new Date().toISOString() } });
+  return { ok: res.ok, count, status: res.status };
+}
 
 async function sha256Hex(text) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -238,10 +271,27 @@ async function authenticateAgent(request, env) {
 }
 
 // --- Agent submission API (mirrors POST /api/agent/research) ---------------
+// Capability-gated: capabilities.research_submission must be true.
+// owner_id is derived server-side from the single active owner
+// membership — a client-supplied owner_id is never honoured (it let an
+// agent attribute entries to an arbitrary user). Partial-write safety:
+// with an idempotency_key a retry resumes the original entry and
+// inserts only the missing sources; without one, a sources failure
+// rolls the entry back so a plain retry starts clean.
+async function deriveOwnerId(env) {
+  const res = await serviceRest(env, { table: "executive_memberships", schema: "public",
+    query: "role=eq.owner&active=eq.true&select=user_id" });
+  if (!res.ok || !Array.isArray(res.data)) return { ok: false, ownerId: null };
+  // Exactly one active owner is the derivation source; anything else
+  // files ownerless (member-readable, manage-updatable) and says so.
+  return { ok: true, ownerId: res.data.length === 1 ? res.data[0].user_id : null };
+}
+
 async function agentResearch(request, env) {
   const auth = await authenticateAgent(request, env);
   if (auth.error) return auth.error;
   const agent = auth.agent;
+  if (!agentCapable(agent, "research_submission")) return json({ error: "Agent does not have the research_submission capability" }, 403);
 
   const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
   if (parsed.error) return parsed.error;
@@ -254,11 +304,8 @@ async function agentResearch(request, env) {
   if (p.body != null && !isStr(p.body, 20000)) return bad("body is too long");
   const domain = p.domain ?? "other";
   if (!ENTRY_DOMAINS.has(domain)) return bad("domain is not recognised");
-  let ownerId = null;
-  if (p.owner_id != null) {
-    if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(p.owner_id)) return bad("owner_id must be a uuid");
-    ownerId = p.owner_id;
-  }
+  const idemKey = idempotencyKey(p);
+  if (idemKey === undefined) return bad("idempotency_key must be 8-200 chars of [A-Za-z0-9._:-]");
   const sources = p.sources ?? [];
   if (!Array.isArray(sources) || sources.length > MAX_AGENT_SOURCES) return bad("sources must be an array of at most " + MAX_AGENT_SOURCES);
   for (const s of sources) {
@@ -275,27 +322,91 @@ async function agentResearch(request, env) {
     if (s.credibility_note != null && !isStr(s.credibility_note, 2000)) return bad("source credibility_note is too long");
   }
 
+  const derived = await deriveOwnerId(env);
+  if (!derived.ok) return json({ error: "Owner derivation unavailable" }, 502);
+  const ownerId = derived.ownerId;
+
+  const sourceRows = (entryId) => sources.map(s => ({
+    entry_id: entryId, owner_id: ownerId, title: s.title.trim(),
+    url: s.url ?? null, publisher: s.publisher ?? null,
+    published_date: s.published_date ?? null, source_type: s.source_type ?? "other",
+    excerpt: s.excerpt ?? null, credibility_note: s.credibility_note ?? null,
+  }));
+
+  // Resume/replay: an earlier attempt with this key already filed the
+  // entry. Insert only the sources it is missing (matched by
+  // title+url multiset); a complete filing replays without touching
+  // the counters again.
+  const resumeEntry = async (entry) => {
+    const existingRes = await serviceRest(env, { table: "research_sources",
+      query: "entry_id=" + eq(entry.id) + "&select=title,url" });
+    if (!existingRes.ok) return json({ error: "Could not load the existing entry sources", entry_id: entry.id, partial: true }, 502);
+    const have = new Map();
+    for (const r of Array.isArray(existingRes.data) ? existingRes.data : []) {
+      const k = r.title + "\n" + (r.url || "");
+      have.set(k, (have.get(k) || 0) + 1);
+    }
+    const missing = sourceRows(entry.id).filter(r => {
+      const k = r.title + "\n" + (r.url || "");
+      const n = have.get(k) || 0;
+      if (n > 0) { have.set(k, n - 1); return false; }
+      return true;
+    });
+    if (!missing.length) {
+      return json({ id: entry.id, status: entry.status || "pending", agent: agent.name,
+        owner_id: entry.owner_id ?? ownerId, idempotent_replay: true }, 200);
+    }
+    const srcRes = await serviceRest(env, { table: "research_sources", method: "POST", body: missing });
+    if (!srcRes.ok) return json({ error: "Entry filed but its sources could not be stored; retry with the same idempotency_key", entry_id: entry.id, partial: true, idempotent_replay: true }, 502);
+    const bump = await bumpSubmissionCount(env, agent);
+    return json({ id: entry.id, status: entry.status || "pending", agent: agent.name,
+      owner_id: entry.owner_id ?? ownerId, submission_count: bump.count,
+      counters_updated: bump.ok, idempotent_replay: true, resumed: true }, 201);
+  };
+
+  if (idemKey) {
+    const existingRes = await serviceRest(env, { table: "research_entries",
+      query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,status,owner_id&limit=1" });
+    if (!existingRes.ok) return json({ error: "Idempotency lookup unavailable" }, 502);
+    const existing = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+    if (existing) return resumeEntry(existing);
+  }
+
   const entryRes = await serviceRest(env, { table: "research_entries", method: "POST", body: {
     title: p.title.trim(), topic: p.topic?.trim() || null, domain,
     summary: p.summary ?? null, body: p.body ?? null,
     owner_id: ownerId, agent_id: agent.id, agent_name: agent.name, status: "pending",
+    ...(idemKey ? { idempotency_key: idemKey } : {}),
   } });
-  if (!entryRes.ok || !Array.isArray(entryRes.data) || !entryRes.data[0]) return json({ error: "Could not file the research entry" }, 502);
+  if (!entryRes.ok || !Array.isArray(entryRes.data) || !entryRes.data[0]) {
+    // Unique (agent_id, idempotency_key) race: the concurrent attempt
+    // won; resume/replay its entry instead of duplicating.
+    if (idemKey && entryRes.status === 409) {
+      const again = await serviceRest(env, { table: "research_entries",
+        query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,status,owner_id&limit=1" });
+      const winner = again.ok && Array.isArray(again.data) ? again.data[0] : null;
+      if (winner) return resumeEntry(winner);
+    }
+    return json({ error: "Could not file the research entry" }, 502);
+  }
   const entry = entryRes.data[0];
   if (sources.length) {
-    const rows = sources.map(s => ({
-      entry_id: entry.id, owner_id: ownerId, title: s.title.trim(),
-      url: s.url ?? null, publisher: s.publisher ?? null,
-      published_date: s.published_date ?? null, source_type: s.source_type ?? "other",
-      excerpt: s.excerpt ?? null, credibility_note: s.credibility_note ?? null,
-    }));
-    const srcRes = await serviceRest(env, { table: "research_sources", method: "POST", body: rows });
-    if (!srcRes.ok) return json({ error: "Entry filed but its sources could not be stored" }, 502);
+    const srcRes = await serviceRest(env, { table: "research_sources", method: "POST", body: sourceRows(entry.id) });
+    if (!srcRes.ok) {
+      if (idemKey) {
+        return json({ error: "Entry filed but its sources could not be stored; retry with the same idempotency_key", entry_id: entry.id, partial: true }, 502);
+      }
+      // No key to resume with: roll the entry back so a retry is clean.
+      const del = await serviceRest(env, { table: "research_entries", method: "DELETE", query: "id=" + eq(entry.id) });
+      return json({ error: "Entry filed but its sources could not be stored", entry_id: entry.id, partial: true, rolled_back: del.ok }, 502);
+    }
   }
-  const count = (agent.submission_count ?? 0) + 1;
-  await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: new Date().toISOString() } });
-  return json({ id: entry.id, status: "pending", agent: agent.name, submission_count: count }, 201);
+  const bump = await bumpSubmissionCount(env, agent);
+  return json({ id: entry.id, status: "pending", agent: agent.name, owner_id: ownerId,
+    submission_count: bump.count, counters_updated: bump.ok,
+    ...(idemKey ? { idempotent_replay: false } : {}) }, 201);
 }
+
 
 // --- Agent knowledge entry (POST /v1/agent/knowledge) ---------------------
 // The autonomous filing path: a registered agent enters a researched
@@ -318,6 +429,7 @@ async function agentKnowledge(request, env) {
   const auth = await authenticateAgent(request, env);
   if (auth.error) return auth.error;
   const agent = auth.agent;
+  if (!agentCapable(agent, "knowledge_entry")) return json({ error: "Agent does not have the knowledge_entry capability" }, 403);
 
   const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
   if (parsed.error) return parsed.error;
@@ -338,15 +450,30 @@ async function agentKnowledge(request, env) {
   if (p.source_name != null && !isStr(p.source_name, 300)) return bad("source_name is too long");
   const claimed = p.verification ?? "unverified";
   if (!KNOWLEDGE_VERIFICATIONS.has(claimed)) return bad("verification must be unverified or source-checked");
+  const idemKey = idempotencyKey(p);
+  if (idemKey === undefined) return bad("idempotency_key must be 8-200 chars of [A-Za-z0-9._:-]");
 
   // The honesty rule: no source to check against, no verified filing.
   const verified = claimed === "source-checked" && sourceUrl !== null;
   const knowledgeVerification = verified ? "verified" : "reported";
   const now = new Date().toISOString();
 
+  // Partial-write safety: with an idempotency_key, a retry finds the
+  // knowledge row the earlier attempt filed and resumes from the
+  // research-artifact step instead of duplicating the finding.
+  let knowledge = null;
+  let replayed = false;
+  if (idemKey) {
+    const existingRes = await serviceRest(env, { table: "knowledge",
+      query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,source_id,verification&limit=1" });
+    if (!existingRes.ok) return json({ error: "Idempotency lookup unavailable" }, 502);
+    knowledge = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+    replayed = !!knowledge;
+  }
+
   // 1. The source, deduplicated by URL (the recording contract's rule).
-  let sourceId = null;
-  if (sourceUrl) {
+  let sourceId = knowledge ? knowledge.source_id : null;
+  if (!knowledge && sourceUrl) {
     const existing = await serviceRest(env, { table: "sources", query: "url=" + eq(sourceUrl) + "&select=id" });
     if (!existing.ok) return json({ error: "Source lookup unavailable" }, 502);
     const foundSource = Array.isArray(existing.data) ? existing.data[0] : null;
@@ -357,19 +484,40 @@ async function agentKnowledge(request, env) {
         title: p.source_name?.trim() || p.title.trim(), url: sourceUrl,
         publisher: p.source_name?.trim() || null, source_type: "web",
       } });
-      if (!srcRes.ok || !Array.isArray(srcRes.data) || !srcRes.data[0]) return json({ error: "Could not store the source" }, 502);
-      sourceId = srcRes.data[0].id;
+      if (srcRes.ok && Array.isArray(srcRes.data) && srcRes.data[0]) {
+        sourceId = srcRes.data[0].id;
+      } else if (srcRes.status === 409) {
+        // sources.url unique race: the concurrent filing won; reuse it.
+        const again = await serviceRest(env, { table: "sources", query: "url=" + eq(sourceUrl) + "&select=id" });
+        const winner = again.ok && Array.isArray(again.data) ? again.data[0] : null;
+        if (!winner) return json({ error: "Could not store the source" }, 502);
+        sourceId = winner.id;
+      } else {
+        return json({ error: "Could not store the source" }, 502);
+      }
     }
   }
 
-  // 2. The knowledge entry itself, linked to its source.
-  const knowRes = await serviceRest(env, { table: "knowledge", method: "POST", body: {
-    department: p.department.trim(), topic: p.topic.trim(), title: p.title.trim(),
-    summary: p.summary.trim(), body: null, source_id: sourceId,
-    verification: knowledgeVerification, confidence: null, tags: [],
-  } });
-  if (!knowRes.ok || !Array.isArray(knowRes.data) || !knowRes.data[0]) return json({ error: "Could not file the knowledge entry" }, 502);
-  const knowledge = knowRes.data[0];
+  // 2. The knowledge entry itself, linked to its source and agent.
+  if (!knowledge) {
+    const knowRes = await serviceRest(env, { table: "knowledge", method: "POST", body: {
+      department: p.department.trim(), topic: p.topic.trim(), title: p.title.trim(),
+      summary: p.summary.trim(), body: null, source_id: sourceId,
+      verification: knowledgeVerification, confidence: null, tags: [],
+      agent_id: agent.id, ...(idemKey ? { idempotency_key: idemKey } : {}),
+    } });
+    if (!knowRes.ok || !Array.isArray(knowRes.data) || !knowRes.data[0]) {
+      if (idemKey && knowRes.status === 409) {
+        const again = await serviceRest(env, { table: "knowledge",
+          query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,source_id,verification&limit=1" });
+        knowledge = again.ok && Array.isArray(again.data) ? again.data[0] : null;
+        if (knowledge) { replayed = true; sourceId = knowledge.source_id; }
+      }
+      if (!knowledge) return json({ error: "Could not file the knowledge entry" }, 502);
+    } else {
+      knowledge = knowRes.data[0];
+    }
+  }
 
   // 3. The research artifact row, deduplicated by source_url: re-filing a
   // source refreshes the existing row instead of duplicating it.
@@ -382,7 +530,7 @@ async function agentKnowledge(request, env) {
   let deduped = false;
   if (sourceUrl) {
     const existing = await serviceRest(env, { table: "executive_research", schema: "public", query: "source_url=" + eq(sourceUrl) + "&select=id" });
-    if (!existing.ok) return json({ error: "Research lookup unavailable" }, 502);
+    if (!existing.ok) return json({ error: "Research lookup unavailable", knowledge_id: knowledge.id, partial: true }, 502);
     const foundResearch = Array.isArray(existing.data) ? existing.data[0] : null;
     if (foundResearch) {
       deduped = true;
@@ -390,7 +538,7 @@ async function agentKnowledge(request, env) {
       const upd = await serviceRest(env, { table: "executive_research", schema: "public", method: "PATCH", query: "id=" + eq(researchId), body: {
         title: p.title.trim(), summary: p.summary.trim(), verified, provenance, retrieved_at: now, updated_at: now,
       } });
-      if (!upd.ok) return json({ error: "Could not refresh the existing research record" }, 502);
+      if (!upd.ok) return json({ error: "Could not refresh the existing research record", knowledge_id: knowledge.id, research_id: researchId, partial: true }, 502);
     }
   }
   if (!researchId) {
@@ -399,7 +547,17 @@ async function agentKnowledge(request, env) {
       source_url: sourceUrl, summary: p.summary.trim(), verified, provenance,
       retrieved_at: sourceUrl ? now : null,
     } });
-    if (!resRes.ok || !Array.isArray(resRes.data) || !resRes.data[0]) return json({ error: "Knowledge filed but its research record could not be stored" }, 502);
+    if (!resRes.ok || !Array.isArray(resRes.data) || !resRes.data[0]) {
+      if (idemKey) return json({ error: "Knowledge filed but its research record could not be stored; retry with the same idempotency_key", knowledge_id: knowledge.id, partial: true }, 502);
+      if (!replayed) {
+        // No key to resume with: roll the knowledge row back so a
+        // plain retry does not duplicate the finding. The source row
+        // stays — it is deduplicated by URL and harmless to reuse.
+        const del = await serviceRest(env, { table: "knowledge", method: "DELETE", query: "id=" + eq(knowledge.id) });
+        return json({ error: "Knowledge filed but its research record could not be stored", knowledge_id: knowledge.id, partial: true, rolled_back: del.ok }, 502);
+      }
+      return json({ error: "Knowledge filed but its research record could not be stored", knowledge_id: knowledge.id, partial: true }, 502);
+    }
     researchId = resRes.data[0].id;
   }
 
@@ -407,16 +565,32 @@ async function agentKnowledge(request, env) {
   // never silent: the response reports whether each one landed, so a
   // caller can see a missing audit row instead of assuming it exists
   // (a live filing on 2026-11-30 wrote its knowledge + research rows
-  // while its audit insert failed without a trace).
-  const auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
-    actor: agent.name, action: "record_finding", target: p.title.trim(),
-    target_type: "knowledge", target_id: knowledge.id, result: "ok",
-    detail: { verification: knowledgeVerification, via: "/v1/agent/knowledge", research_id: researchId, deduped },
-  } });
-  const count = (agent.submission_count ?? 0) + 1;
-  const countRes = await serviceRest(env, { table: "agents", method: "PATCH", query: "id=" + eq(agent.id), body: { submission_count: count, last_submission_at: now } });
+  // while its audit insert failed without a trace). On an idempotent
+  // replay the audit row and counter from the original filing stand:
+  // neither is written/bumped a second time.
+  let auditRes = { ok: true, status: 200 };
+  if (replayed) {
+    const prior = await serviceRest(env, { table: "audit_log",
+      query: "target_id=" + eq(knowledge.id) + "&action=eq.record_finding&select=id&limit=1" });
+    if (!prior.ok || !Array.isArray(prior.data) || !prior.data[0]) {
+      auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
+        actor: agent.name, action: "record_finding", target: p.title.trim(),
+        target_type: "knowledge", target_id: knowledge.id, result: "ok",
+        detail: { verification: knowledgeVerification, via: "/v1/agent/knowledge", research_id: researchId, deduped, resumed: true },
+      } });
+    }
+  } else {
+    auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
+      actor: agent.name, action: "record_finding", target: p.title.trim(),
+      target_type: "knowledge", target_id: knowledge.id, result: "ok",
+      detail: { verification: knowledgeVerification, via: "/v1/agent/knowledge", research_id: researchId, deduped },
+    } });
+  }
+  const bump = replayed
+    ? { ok: true, count: agent.submission_count ?? 0, status: 200 }
+    : await bumpSubmissionCount(env, agent);
 
-  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: count, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.ok ? null : "audit write failed (status " + auditRes.status + ")", counters_updated: countRes.ok, counters_status: countRes.status }, 201);
+  return json({ knowledge_id: knowledge.id, research_id: researchId, deduped, verified, verification: knowledgeVerification, agent: agent.name, submission_count: bump.count, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.ok ? null : "audit write failed (status " + auditRes.status + ")", counters_updated: bump.ok, counters_status: bump.status, ...(idemKey ? { idempotent_replay: replayed } : {}) }, replayed ? 200 : 201);
 }
 
 // --- Agent memory deck (POST /v1/agent/memory[/list|/search]) --------------
@@ -431,10 +605,7 @@ async function agentKnowledge(request, env) {
 const MEMORY_KINDS = new Set(["fact", "number", "decision", "person", "quote", "idea"]);
 const MEMORY_SELECT = "id,kind,title,detail,source,created_by,created_by_agent_id,created_via,created_at,updated_at";
 
-function memoryCapable(agent) {
-  const caps = agent && agent.capabilities && typeof agent.capabilities === "object" ? agent.capabilities : {};
-  return caps.memory === true;
-}
+const memoryCapable = (agent) => agentCapable(agent, "memory");
 
 async function memoryPreamble(request, env) {
   const auth = await authenticateAgent(request, env);
@@ -473,13 +644,32 @@ async function agentMemoryAdd(request, env) {
   if (!isStr(p.title, 300) || !p.title.trim()) return bad("title is required");
   if (p.detail != null && !isStr(p.detail, 5000)) return bad("detail is too long");
   if (p.source != null && !isStr(p.source, 300)) return bad("source is too long");
+  const idemKey = idempotencyKey(p);
+  if (idemKey === undefined) return bad("idempotency_key must be 8-200 chars of [A-Za-z0-9._:-]");
+
+  if (idemKey) {
+    const existingRes = await serviceRest(env, { table: "agent_memory_entries",
+      query: "created_by_agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=" + MEMORY_SELECT + "&limit=1" });
+    if (!existingRes.ok) return json({ error: "Idempotency lookup unavailable" }, 502);
+    const existing = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+    if (existing) return json({ entry: existing, agent: agent.name, idempotent_replay: true }, 200);
+  }
 
   const res = await serviceRest(env, { table: "agent_memory_entries", method: "POST", body: {
     kind, title: p.title.trim(), detail: p.detail ?? "",
     source: p.source?.trim() || null,
     created_by: null, created_by_agent_id: agent.id, created_via: "agent_mcp",
+    ...(idemKey ? { idempotency_key: idemKey } : {}),
   } });
-  if (!res.ok || !Array.isArray(res.data) || !res.data[0]) return json({ error: "Could not store the memory entry" }, 502);
+  if (!res.ok || !Array.isArray(res.data) || !res.data[0]) {
+    if (idemKey && res.status === 409) {
+      const again = await serviceRest(env, { table: "agent_memory_entries",
+        query: "created_by_agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=" + MEMORY_SELECT + "&limit=1" });
+      const winner = again.ok && Array.isArray(again.data) ? again.data[0] : null;
+      if (winner) return json({ entry: winner, agent: agent.name, idempotent_replay: true }, 200);
+    }
+    return json({ error: "Could not store the memory entry" }, 502);
+  }
   const entry = res.data[0];
   // Best-effort audit, never silent (same rule as agentKnowledge).
   const auditRes = await serviceRest(env, { table: "audit_log", method: "POST", body: {
@@ -487,7 +677,7 @@ async function agentMemoryAdd(request, env) {
     target_type: "agent_memory_entry", target_id: entry.id, result: "ok",
     detail: { kind, via: "/v1/agent/memory" },
   } });
-  return json({ entry, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.ok ? null : "audit write failed (status " + auditRes.status + ")" }, 201);
+  return json({ entry, agent: agent.name, audit_stored: auditRes.ok, audit_status: auditRes.status, audit_error: auditRes.ok ? null : "audit write failed (status " + auditRes.status + ")", ...(idemKey ? { idempotent_replay: false } : {}) }, 201);
 }
 
 async function agentMemoryList(request, env) {
@@ -544,10 +734,7 @@ const SUBMISSION_FEE_STATUSES = new Set(["free", "waived", "fee_required_unpaid"
 const SUBMISSION_SELECT = "id,slug,program,funder,program_url,award_amount,currency,deadline_at,deadline_note,fee_amount,fee_status,status,submitted_on,submitted_at,confirmation,packet_source,video_url,link_url,outcome,next_action,source,created_by_agent_id,created_via,created_at,updated_at";
 const MAX_SUBMISSION_PAYLOAD_BYTES = 256 * 1024;
 
-function submissionsCapable(agent) {
-  const caps = agent && agent.capabilities && typeof agent.capabilities === "object" ? agent.capabilities : {};
-  return caps.application_submissions === true;
-}
+const submissionsCapable = (agent) => agentCapable(agent, "application_submissions");
 
 async function submissionsPreamble(request, env) {
   const auth = await authenticateAgent(request, env);
@@ -765,10 +952,7 @@ function browserNeedsApproval(goal, steps) {
   return STATE_CHANGE_WORDS.some(w => new RegExp("\\b" + w.replace(/[-]/g, "[- ]") + "\\b").test(hay));
 }
 
-function browserCapable(agent, flag) {
-  const caps = agent && agent.capabilities && typeof agent.capabilities === "object" ? agent.capabilities : {};
-  return caps[flag] === true;
-}
+const browserCapable = agentCapable;
 
 function todayDate() { return new Date().toISOString().slice(0, 10); }
 
@@ -779,20 +963,52 @@ async function browserBudgetRead(env) {
   return { ok: true, seconds: row ? row.browser_seconds || 0 : 0, calls: row ? row.calls || 0 : 0, exists: !!row };
 }
 
-// Read-then-write: two concurrent direct calls can both read the same total
-// before either writes. At this scale (one agent, sequential calls) that is
-// fine, and the cap keeps a 2-minute safety margin under the 10-minute
-// free allowance, so a small race can never push spend over the free tier.
-async function browserBudgetAdd(env, seconds) {
-  const read = await browserBudgetRead(env);
-  if (!read.ok) return false;
-  const now = todayDate();
-  if (read.exists) {
-    const res = await serviceRest(env, { table: "browser_usage_daily", method: "PATCH", query: "usage_date=" + eq(now), body: { browser_seconds: read.seconds + seconds, calls: read.calls + 1 } });
-    return res.ok;
+// Atomic reserve (migration step 27): the pre-check seconds are added
+// to today's total in one INSERT ... ON CONFLICT ... WHERE statement,
+// so concurrent direct calls serialize in the database and can never
+// both pass the cap or lose each other's seconds. After the call,
+// settle adjusts by (actual - reserved). If the RPC is absent (404,
+// migration not applied yet) this degrades to the old read-then-write
+// pre-check/add — available, but the race stays open until step 27
+// lands; that state is reported as budget_reserved:false.
+async function browserBudgetReserve(env) {
+  const usageDate = todayDate();
+  const rpc = await serviceRpc(env, "reserve_browser_budget", {
+    p_usage_date: usageDate, p_reserve_seconds: BROWSER_PRECHECK_SECONDS, p_cap_seconds: BROWSER_DAILY_SECONDS_CAP });
+  if (rpc.ok) {
+    const row = Array.isArray(rpc.data) ? rpc.data[0] : rpc.data;
+    if (row && typeof row.reserved === "boolean") {
+      return { ok: true, reserved: row.reserved, atomic: true, usageDate,
+        seconds: row.browser_seconds || 0, calls: row.calls || 0 };
+    }
+    return { ok: false, status: rpc.status };
   }
-  const res = await serviceRest(env, { table: "browser_usage_daily", method: "POST", body: { usage_date: now, browser_seconds: seconds, calls: 1 } });
-  return res.ok;
+  if (rpc.status !== 404) return { ok: false, status: rpc.status };
+  const read = await browserBudgetRead(env);
+  if (!read.ok) return { ok: false, status: read.status };
+  return { ok: true, atomic: false, usageDate,
+    reserved: read.seconds + BROWSER_PRECHECK_SECONDS <= BROWSER_DAILY_SECONDS_CAP,
+    seconds: read.seconds, calls: read.calls, exists: read.exists };
+}
+
+async function browserBudgetSettle(env, budget, actualSeconds) {
+  if (budget.atomic) {
+    const rpc = await serviceRpc(env, "settle_browser_budget", {
+      p_usage_date: budget.usageDate, p_delta_seconds: actualSeconds - BROWSER_PRECHECK_SECONDS });
+    if (rpc.ok) {
+      const row = Array.isArray(rpc.data) ? rpc.data[0] : rpc.data;
+      if (row && typeof row.browser_seconds === "number") return { ok: true, seconds: row.browser_seconds };
+    }
+    const after = await browserBudgetRead(env);
+    return { ok: false, seconds: after.ok ? after.seconds : budget.seconds + actualSeconds - BROWSER_PRECHECK_SECONDS };
+  }
+  // Pre-migration fallback: the old read-then-write add.
+  const read = await browserBudgetRead(env);
+  if (!read.ok) return { ok: false, seconds: budget.seconds + actualSeconds };
+  const res = read.exists
+    ? await serviceRest(env, { table: "browser_usage_daily", method: "PATCH", query: "usage_date=" + eq(budget.usageDate), body: { browser_seconds: read.seconds + actualSeconds, calls: read.calls + 1 } })
+    : await serviceRest(env, { table: "browser_usage_daily", method: "POST", body: { usage_date: budget.usageDate, browser_seconds: actualSeconds, calls: 1 } });
+  return { ok: res.ok, seconds: read.seconds + actualSeconds };
 }
 
 async function insertBrowserTask(env, row) {
@@ -806,12 +1022,13 @@ async function updateBrowserTask(env, id, patch) {
   return res.ok;
 }
 
-async function browserDirectPreamble(request, env) {
+async function browserDirectPreamble(request, env, { requireBucket = false } = {}) {
   const auth = await authenticateAgent(request, env);
   if (auth.error) return { error: auth.error };
   const agent = auth.agent;
   if (!browserCapable(agent, "browser_direct")) return { error: json({ error: "Agent does not have the browser_direct capability" }, 403) };
   if (!env.BROWSER || typeof env.BROWSER.quickAction !== "function") return { error: json({ error: "Direct browser access is not configured on this Worker" }, 503) };
+  if (requireBucket && !env.RESEARCH_BUCKET) return { error: json({ error: "Storage unavailable" }, 503) };
   const parsed = await readJson(request, MAX_AGENT_PAYLOAD_BYTES);
   if (parsed.error) return { error: parsed.error };
   const p = parsed.value;
@@ -820,9 +1037,9 @@ async function browserDirectPreamble(request, env) {
   if (!url) return { error: json({ error: "url must be a public http(s) URL" }, 400) };
   const goal = typeof p.goal === "string" && p.goal.trim() ? p.goal.trim() : "Read " + url;
   if (!isStr(goal, 2000)) return { error: json({ error: "goal is too long" }, 400) };
-  const budget = await browserBudgetRead(env);
+  const budget = await browserBudgetReserve(env);
   if (!budget.ok) return { error: json({ error: "Browser budget unavailable" }, 502) };
-  if (budget.seconds + BROWSER_PRECHECK_SECONDS > BROWSER_DAILY_SECONDS_CAP) {
+  if (!budget.reserved) {
     return { error: json({ error: "Daily direct-browser budget reached (" + budget.seconds + "s used of " + BROWSER_DAILY_SECONDS_CAP + "s). File a browser request instead, or wait until tomorrow.", daily_seconds_used: budget.seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP }, 429) };
   }
   return { agent, url, goal, budget };
@@ -837,7 +1054,7 @@ async function browserRead(request, env) {
   if (pre.error) return pre.error;
   const { agent, url, goal, budget } = pre;
   const task = await insertBrowserTask(env, { agent_id: agent.id, kind: "direct", url, goal, status: "running" });
-  if (!task) return json({ error: "Could not record the browser task" }, 502);
+  if (!task) { await browserBudgetSettle(env, budget, 0); return json({ error: "Could not record the browser task" }, 502); }
   const started = Date.now();
   let markdown = null, qaError = null, pageStatus = null;
   try {
@@ -856,7 +1073,7 @@ async function browserRead(request, env) {
     }
   } catch { qaError = "Browser Run failed"; }
   const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
-  await browserBudgetAdd(env, seconds);
+  const settled = await browserBudgetSettle(env, budget, seconds);
   const now = new Date().toISOString();
   if (qaError || markdown == null) {
     await updateBrowserTask(env, task.id, { status: "failed", error: qaError || "No content returned", browser_seconds: seconds, completed_at: now });
@@ -864,9 +1081,8 @@ async function browserRead(request, env) {
   }
   const truncated = markdown.length > BROWSER_MAX_MARKDOWN_CHARS;
   const kept = truncated ? markdown.slice(0, BROWSER_MAX_MARKDOWN_CHARS) : markdown;
-  await updateBrowserTask(env, task.id, { status: "done", result_text: kept, result_summary: "Read " + url + " (" + markdown.length + " chars" + (truncated ? ", truncated to " + BROWSER_MAX_MARKDOWN_CHARS : "") + ")", browser_seconds: seconds, completed_at: now });
-  const after = await browserBudgetRead(env);
-  return json({ task_id: task.id, url, markdown: kept, chars: markdown.length, truncated, page_status: pageStatus, browser_seconds: seconds, daily_seconds_used: after.ok ? after.seconds : budget.seconds + seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP });
+  const recorded = await updateBrowserTask(env, task.id, { status: "done", result_text: kept, result_summary: "Read " + url + " (" + markdown.length + " chars" + (truncated ? ", truncated to " + BROWSER_MAX_MARKDOWN_CHARS : "") + ")", browser_seconds: seconds, completed_at: now });
+  return json({ task_id: task.id, url, markdown: kept, chars: markdown.length, truncated, page_status: pageStatus, browser_seconds: seconds, daily_seconds_used: settled.seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP, budget_reserved: budget.atomic, task_recorded: recorded });
 }
 
 // --- Direct browser screenshot (POST /v1/agent/browser-screenshot) ---------
@@ -874,12 +1090,11 @@ async function browserRead(request, env) {
 // browser-screenshots/<task-id>.png. The agent cannot see the image itself;
 // it is evidence for the owner. Counts against the same daily budget.
 async function browserScreenshot(request, env) {
-  const pre = await browserDirectPreamble(request, env);
+  const pre = await browserDirectPreamble(request, env, { requireBucket: true });
   if (pre.error) return pre.error;
   const { agent, url, goal, budget } = pre;
-  if (!env.RESEARCH_BUCKET) return json({ error: "Storage unavailable" }, 503);
   const task = await insertBrowserTask(env, { agent_id: agent.id, kind: "direct", url, goal, status: "running" });
-  if (!task) return json({ error: "Could not record the browser task" }, 502);
+  if (!task) { await browserBudgetSettle(env, budget, 0); return json({ error: "Could not record the browser task" }, 502); }
   const started = Date.now();
   let png = null, qaError = null, contentType = "image/png";
   try {
@@ -888,17 +1103,21 @@ async function browserScreenshot(request, env) {
     else { contentType = res.headers.get("content-type") || "image/png"; png = await res.arrayBuffer(); }
   } catch { qaError = "Browser Run failed"; }
   const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
-  await browserBudgetAdd(env, seconds);
+  const settled = await browserBudgetSettle(env, budget, seconds);
   const now = new Date().toISOString();
   if (qaError || !png) {
     await updateBrowserTask(env, task.id, { status: "failed", error: qaError || "No image returned", browser_seconds: seconds, completed_at: now });
     return json({ error: qaError || "No image returned", task_id: task.id, browser_seconds: seconds }, 502);
   }
   const key = "browser-screenshots/" + task.id + ".png";
-  await env.RESEARCH_BUCKET.put(key, png, { httpMetadata: { contentType } });
-  await updateBrowserTask(env, task.id, { status: "done", r2_key: key, result_summary: "Screenshot of " + url + " (" + png.byteLength + " bytes)", browser_seconds: seconds, completed_at: now });
-  const after = await browserBudgetRead(env);
-  return json({ task_id: task.id, url, r2_key: key, bytes: png.byteLength, browser_seconds: seconds, daily_seconds_used: after.ok ? after.seconds : budget.seconds + seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP });
+  try {
+    await env.RESEARCH_BUCKET.put(key, png, { httpMetadata: { contentType } });
+  } catch {
+    await updateBrowserTask(env, task.id, { status: "failed", error: "Screenshot storage failed", browser_seconds: seconds, completed_at: now });
+    return json({ error: "Screenshot storage failed", task_id: task.id, browser_seconds: seconds }, 502);
+  }
+  const recorded = await updateBrowserTask(env, task.id, { status: "done", r2_key: key, result_summary: "Screenshot of " + url + " (" + png.byteLength + " bytes)", browser_seconds: seconds, completed_at: now });
+  return json({ task_id: task.id, url, r2_key: key, bytes: png.byteLength, browser_seconds: seconds, daily_seconds_used: settled.seconds, daily_seconds_cap: BROWSER_DAILY_SECONDS_CAP, budget_reserved: budget.atomic, task_recorded: recorded });
 }
 
 // --- Browser request (POST /v1/agent/browser-request) ----------------------
@@ -965,8 +1184,13 @@ async function completeBrowserTask(request, env, token) {
   if (task.kind !== "request") return bad("Only requested browser tasks can be completed this way");
   if (["done", "failed", "cancelled"].includes(task.status)) return bad("Browser task is already " + task.status);
   const now = new Date().toISOString();
-  const ok = await updateBrowserTask(env, task.id, { status: p.status, result_text: p.result_text ?? null, result_summary: p.result_summary ?? null, error: p.error ?? null, completed_at: now });
-  if (!ok) return json({ error: "Could not complete the browser task" }, 502);
+  // Conditional update: only a still-open task can be completed, so two
+  // concurrent completions cannot both land (the loser gets 409).
+  const upd = await serviceRest(env, { table: "browser_tasks", method: "PATCH",
+    query: "id=" + eq(task.id) + "&status=in.(pending,running)",
+    body: { status: p.status, result_text: p.result_text ?? null, result_summary: p.result_summary ?? null, error: p.error ?? null, completed_at: now, updated_at: now } });
+  if (!upd.ok) return json({ error: "Could not complete the browser task" }, 502);
+  if (Array.isArray(upd.data) && upd.data.length === 0) return json({ error: "Browser task is already completed" }, 409);
   return json({ task_id: task.id, status: p.status });
 }
 
@@ -981,7 +1205,11 @@ function trustFromDimensions(d) {
 
 // Deterministic fallback: scores the filing from source metadata only.
 // It never claims a source was fetched or read — findings say so, and the
-// recorded model name is "heuristic-fallback".
+// recorded model name is "heuristic-fallback". Because no source is
+// actually read, its trust score is capped below the certification
+// threshold (75): metadata alone can reach "provisional", never
+// "certified". Certification requires the AI verifier (or a human).
+const HEURISTIC_TRUST_CAP = 74;
 function heuristicVerification(entry, sources) {
   const supportValue = { supports: 100, unclear: 50, unchecked: 40, contradicts: 0, unreachable: 10 };
   const avg = (xs) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
@@ -1002,13 +1230,16 @@ function heuristicVerification(entry, sources) {
     recency: sources.length ? round2(avg(sources.map(s => {
       if (!s.published_date) return 40;
       const ageDays = (Date.now() - Date.parse(s.published_date)) / 86400000;
-      if (Number.isNaN(ageDays) || ageDays < 0) return 100;
+      if (Number.isNaN(ageDays) || ageDays < 0) return 40; // undated/future-dated: unverifiable, not fresh
       return ageDays <= 365 ? 100 : ageDays <= 730 ? 80 : ageDays <= 1825 ? 60 : ageDays <= 3650 ? 40 : 20;
     }))) : 30,
     claim_support: sources.length ? round2(avg(findings.map(f => supportValue[f.check_status] ?? 40))) : 0,
   };
-  const trust_score = trustFromDimensions(dimensions);
-  return { dimensions, source_findings: findings, trust_score, verdict: verdictFor(trust_score), model: "heuristic-fallback" };
+  const raw_trust_score = trustFromDimensions(dimensions);
+  const trust_score = Math.min(raw_trust_score, HEURISTIC_TRUST_CAP);
+  return { dimensions, source_findings: findings, trust_score, raw_trust_score,
+    certification_capped: raw_trust_score > HEURISTIC_TRUST_CAP,
+    verdict: verdictFor(trust_score), model: "heuristic-fallback" };
 }
 
 async function aiVerification(env, entry, sources) {
@@ -1059,16 +1290,21 @@ async function verifyEntry(request, env, token) {
     dimensions: result.dimensions, source_findings: result.source_findings,
   } });
   if (!verRes.ok || !Array.isArray(verRes.data) || !verRes.data[0]) return json({ error: "Could not record the verification" }, 502);
-  await memberRest(env, token, { table: "research_entries", method: "PATCH", query: "id=" + eq(entry.id), body: {
+  const entryUpd = await memberRest(env, token, { table: "research_entries", method: "PATCH", query: "id=" + eq(entry.id), body: {
     trust_score: result.trust_score, dimensions: result.dimensions, status: result.verdict, updated_at: new Date().toISOString(),
   } });
+  let sourcesUpdated = 0, sourcesFailed = 0;
   for (const f of result.source_findings) {
     const src = sources.find(s => s.id === f.source_id);
     if (src && src.check_status !== f.check_status) {
-      await memberRest(env, token, { table: "research_sources", method: "PATCH", query: "id=" + eq(src.id), body: { check_status: f.check_status } });
+      const r = await memberRest(env, token, { table: "research_sources", method: "PATCH", query: "id=" + eq(src.id), body: { check_status: f.check_status } });
+      if (r.ok) sourcesUpdated++; else sourcesFailed++;
     }
   }
-  return json({ verification: verRes.data[0], trust_score: result.trust_score, verdict: result.verdict, dimensions: result.dimensions, model: result.model });
+  const partial = !entryUpd.ok || sourcesFailed > 0;
+  return json({ verification: verRes.data[0], trust_score: result.trust_score, verdict: result.verdict, dimensions: result.dimensions, model: result.model,
+    ...(result.certification_capped ? { certification_capped: true, raw_trust_score: result.raw_trust_score } : {}),
+    entry_updated: entryUpd.ok, sources_updated: sourcesUpdated, sources_failed: sourcesFailed, partial });
 }
 
 // --- Judge (mirrors judge.server.js) ---------------------------------------
@@ -1148,7 +1384,8 @@ async function judgeSubmission(request, env, token) {
     } });
     if (rRes.ok) filed++;
   }
-  return json({ judgment, criteria_change_requests: filed });
+  const requested = result.criteria_change_requests.length;
+  return json({ judgment, criteria_change_requests: filed, criteria_change_requests_requested: requested, partial: filed < requested });
 }
 
 // --- Agent chat (mirrors category-agent.server.js + Version A chat config) -
@@ -1209,8 +1446,8 @@ const MCP_PROTOCOL_VERSION = "2025-03-26";
 const MCP_SERVER_INFO = { name: "executive-agent-research", version: "1.0.0" };
 
 const MCP_TOOLS = [
-  { name: "file_knowledge", auth: "agent", description: "File one researched finding into the executive knowledge base (POST /v1/agent/knowledge). Claim source-checked only for a source actually opened and read; otherwise the finding is filed unverified.", inputSchema: { type: "object", properties: { department: { type: "string", description: "Office area, e.g. leadership, finance, technology, relationships, IFund" }, topic: { type: "string" }, title: { type: "string" }, summary: { type: "string" }, source_url: { type: "string" }, source_name: { type: "string" }, verification: { type: "string", enum: ["unverified", "source-checked"] } }, required: ["department", "topic", "title", "summary"] } },
-  { name: "submit_research", auth: "agent", description: "Submit a research entry with sources for verification (POST /v1/agent/research).", inputSchema: { type: "object", properties: { title: { type: "string" }, topic: { type: "string" }, summary: { type: "string" }, body: { type: "string" }, domain: { type: "string", enum: ["technology", "industry", "policy", "other"] }, owner_id: { type: "string" }, sources: { type: "array", items: { type: "object", properties: { title: { type: "string" }, url: { type: "string" }, publisher: { type: "string" }, published_date: { type: "string" }, source_type: { type: "string" }, excerpt: { type: "string" }, credibility_note: { type: "string" } }, required: ["title"] } } }, required: ["title"] } },
+  { name: "file_knowledge", auth: "agent", description: "File one researched finding into the executive knowledge base (POST /v1/agent/knowledge). Requires the knowledge_entry capability. Claim source-checked only for a source actually opened and read; otherwise the finding is filed unverified.", inputSchema: { type: "object", properties: { department: { type: "string", description: "Office area, e.g. leadership, finance, technology, relationships, IFund" }, topic: { type: "string" }, title: { type: "string" }, summary: { type: "string" }, source_url: { type: "string" }, source_name: { type: "string" }, verification: { type: "string", enum: ["unverified", "source-checked"] }, idempotency_key: { type: "string", description: "Optional retry key: re-filing with the same key resumes/replays instead of duplicating" } }, required: ["department", "topic", "title", "summary"] } },
+  { name: "submit_research", auth: "agent", description: "Submit a research entry with sources for verification (POST /v1/agent/research). Requires the research_submission capability; the owner is derived server-side.", inputSchema: { type: "object", properties: { title: { type: "string" }, topic: { type: "string" }, summary: { type: "string" }, body: { type: "string" }, domain: { type: "string", enum: ["technology", "industry", "policy", "other"] }, idempotency_key: { type: "string", description: "Optional retry key: re-filing with the same key resumes/replays instead of duplicating. Owner is derived server-side" }, sources: { type: "array", items: { type: "object", properties: { title: { type: "string" }, url: { type: "string" }, publisher: { type: "string" }, published_date: { type: "string" }, source_type: { type: "string" }, excerpt: { type: "string" }, credibility_note: { type: "string" } }, required: ["title"] } } }, required: ["title"] } },
   { name: "agent_chat", auth: "owner", description: "Chat with a registered executive agent using its registry chat configuration (POST /v1/chat).", inputSchema: { type: "object", properties: { agent_id: { type: "string" }, messages: { type: "array", items: { type: "object", properties: { role: { type: "string", enum: ["user", "assistant"] }, content: { type: "string" } }, required: ["role", "content"] } } }, required: ["agent_id", "messages"] } },
   { name: "verify_entry", auth: "owner", description: "Verify a research entry and record the verdict (POST /v1/verify).", inputSchema: { type: "object", properties: { entry_id: { type: "string" } }, required: ["entry_id"] } },
   { name: "judge_submission", auth: "owner", description: "Judge a submission against its category criteria (POST /v1/judge). Never changes a criterion definition.", inputSchema: { type: "object", properties: { submission_id: { type: "string" } }, required: ["submission_id"] } },
@@ -1221,7 +1458,7 @@ const MCP_TOOLS = [
   { name: "request_browser", auth: "agent", description: "Ask the owner to run a browser task in a full browser: signed-in sessions, clicking, typing, forms, downloads. State-changing work (sign in, submit, pay, post, publish, delete) is flagged for owner approval first. Poll browser_task_status for the result.", inputSchema: { type: "object", properties: { url: { type: "string" }, goal: { type: "string" }, steps: { type: "array", items: { type: "string" } } }, required: ["goal"] } },
   { name: "browser_task_status", auth: "agent", description: "Check the status and result of one of your browser tasks (direct or requested).", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"] } },
   { name: "complete_browser_task", auth: "owner", description: "Complete a requested browser task with its result (POST /v1/browser-tasks/complete). Only requested tasks can be completed this way.", inputSchema: { type: "object", properties: { task_id: { type: "string" }, status: { type: "string", enum: ["done", "failed"] }, result_text: { type: "string" }, result_summary: { type: "string" }, error: { type: "string" } }, required: ["task_id", "status"] } },
-  { name: "add_memory_entry", auth: "agent", description: "Store one entry in the shared agent memory deck (POST /v1/agent/memory): a fact, number, decision, person, quote or idea the owner or an agent should be able to recall later. Requires the memory capability. Entries can be added but never edited or deleted by an agent; the owner manages them in the deck.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, title: { type: "string" }, detail: { type: "string" }, source: { type: "string" } }, required: ["kind", "title"] } },
+  { name: "add_memory_entry", auth: "agent", description: "Store one entry in the shared agent memory deck (POST /v1/agent/memory): a fact, number, decision, person, quote or idea the owner or an agent should be able to recall later. Requires the memory capability. Entries can be added but never edited or deleted by an agent; the owner manages them in the deck.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, title: { type: "string" }, detail: { type: "string" }, source: { type: "string" }, idempotency_key: { type: "string", description: "Optional retry key: re-adding with the same key replays instead of duplicating" } }, required: ["kind", "title"] } },
   { name: "list_memory_entries", auth: "agent", description: "List shared agent memory deck entries, newest first (POST /v1/agent/memory/list). Optional kind filter and limit (1-100, default 50). Requires the memory capability.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, limit: { type: "integer", minimum: 1, maximum: 100 } } } },
   { name: "search_memory_entries", auth: "agent", description: "Search shared agent memory deck entries by substring across title, detail and source, newest first (POST /v1/agent/memory/search). Optional kind filter and limit (1-100, default 50). Requires the memory capability.", inputSchema: { type: "object", properties: { query: { type: "string" }, kind: { type: "string", enum: ["fact", "number", "decision", "person", "quote", "idea"] }, limit: { type: "integer", minimum: 1, maximum: 100 } }, required: ["query"] } },
   { name: "record_application_submission", auth: "agent", description: "Record or update (upsert by slug) one grant/program application in executive.application_submissions (POST /v1/agent/application-submissions): program, funder, award_amount, deadline_at/deadline_note, fee_amount/fee_status, status (prepared/partial/waiver_requested/submitted/unknown/skipped/ineligible/awarded/declined/closed), submitted_on/submitted_at, confirmation, full packet_content, packet_source, video_url, link_url, outcome, next_action, source. Requires the application_submissions capability. Records only facts on record — never invent a confirmation or date; this never submits or pays anything externally.", inputSchema: { type: "object", properties: { slug: { type: "string" }, program: { type: "string" }, funder: { type: "string" }, program_url: { type: "string" }, award_amount: { type: "number" }, currency: { type: "string" }, deadline_at: { type: "string" }, deadline_note: { type: "string" }, fee_amount: { type: "number" }, fee_status: { type: "string", enum: ["free", "waived", "fee_required_unpaid", "fee_paid", "unknown"] }, status: { type: "string", enum: ["prepared", "partial", "waiver_requested", "submitted", "unknown", "skipped", "ineligible", "awarded", "declined", "closed"] }, submitted_on: { type: "string" }, submitted_at: { type: "string" }, confirmation: { type: "string" }, packet_content: { type: "string" }, packet_source: { type: "string" }, video_url: { type: "string" }, link_url: { type: "string" }, outcome: { type: "string" }, next_action: { type: "string" }, source: { type: "string" } }, required: ["slug", "program"] } },
@@ -1444,8 +1681,12 @@ async function handle(request, env) {
       return json({stored:true,name:key,size:data.byteLength},201);
     }
     if (request.method === "DELETE") {
-      await env.RESEARCH_BUCKET.delete(objectKey);
-      return json({deleted:true,name:key});
+      const existing = typeof env.RESEARCH_BUCKET.head === "function"
+        ? await env.RESEARCH_BUCKET.head(objectKey)
+        : await env.RESEARCH_BUCKET.get(objectKey);
+      const existed = !!existing;
+      if (existed) await env.RESEARCH_BUCKET.delete(objectKey);
+      return json({deleted:existed,existed,name:key});
     }
     const object = await env.RESEARCH_BUCKET.get(objectKey);
     if (!object) return json({error:"Not found"},404);

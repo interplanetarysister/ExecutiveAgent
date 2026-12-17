@@ -676,3 +676,71 @@ test(
     }
   },
 );
+
+test(
+  "step 27: atomic browser-budget reserve/settle, counter, idempotency keys",
+  { skip },
+  async (t) => {
+    const db = await rehearsedDb();
+    t.after(() => db.close());
+
+    // Reserve adds atomically and refuses past the cap.
+    let { rows } = await db.query(
+      "select * from executive.reserve_browser_budget(date '2026-12-16', 30, 480)");
+    assert.deepEqual(rows, [{ reserved: true, browser_seconds: 30, calls: 1 }]);
+    ({ rows } = await db.query(
+      "select * from executive.reserve_browser_budget(date '2026-12-16', 30, 480)"));
+    assert.deepEqual(rows, [{ reserved: true, browser_seconds: 60, calls: 2 }]);
+    // Settle adjusts to actual elapsed (5s instead of the 30s reserve).
+    ({ rows } = await db.query(
+      "select * from executive.settle_browser_budget(date '2026-12-16', -25)"));
+    assert.deepEqual(rows, [{ browser_seconds: 35, calls: 2 }]);
+    // A reservation that would cross the cap is refused, total unchanged.
+    await db.query(
+      "update executive.browser_usage_daily set browser_seconds = 470 where usage_date = date '2026-12-16'");
+    ({ rows } = await db.query(
+      "select * from executive.reserve_browser_budget(date '2026-12-16', 30, 480)"));
+    assert.deepEqual(rows, [{ reserved: false, browser_seconds: 470, calls: 2 }]);
+    // Settle never goes below zero.
+    ({ rows } = await db.query(
+      "select * from executive.settle_browser_budget(date '2026-12-16', -9999)"));
+    assert.equal(rows[0].browser_seconds, 0);
+
+    // Only service_role may execute the RPCs.
+    await actAs(db, "anon");
+    assert.ok(await isRejected(db,
+      "select * from executive.reserve_browser_budget(date '2026-12-16', 30, 480)"),
+      "anon cannot reserve browser budget");
+    await actAs(db, "authenticated", OWNER);
+    assert.ok(await isRejected(db,
+      "select executive.increment_agent_submissions(gen_random_uuid())"),
+      "authenticated members cannot bump agent counters");
+    await actAs(db, "postgres");
+
+    // Counter increments atomically and returns the new value.
+    const agent = (await db.query(
+      "select id, submission_count from executive.agents where name like 'Michelle Rogers — Executive Agent'")).rows[0];
+    ({ rows } = await db.query(
+      "select executive.increment_agent_submissions($1) as n", [agent.id]));
+    assert.equal(rows[0].n, agent.submission_count + 1);
+
+    // Idempotency keys are unique per agent; NULL keys never conflict.
+    await db.query(
+      `insert into executive.research_entries (title, agent_id, idempotency_key)
+       values ('one', $1, 'key-0001')`, [agent.id]);
+    assert.ok(await isRejected(db,
+      `insert into executive.research_entries (title, agent_id, idempotency_key)
+       values ('dup', $1, 'key-0001')`.replace("$1", `'${agent.id}'`)),
+      "duplicate (agent, idempotency_key) is rejected");
+    await db.query(
+      `insert into executive.research_entries (title, agent_id) values ('a', $1), ('b', $1)`,
+      [agent.id]);
+    await db.query(
+      `insert into executive.knowledge (department, topic, title, summary, agent_id, idempotency_key)
+       values ('technology', 't', 'k', 's', $1, 'key-0002')`, [agent.id]);
+    assert.ok(await isRejected(db,
+      `insert into executive.knowledge (department, topic, title, summary, agent_id, idempotency_key)
+       values ('technology', 't', 'k2', 's', '${agent.id}', 'key-0002')`),
+      "duplicate knowledge (agent, idempotency_key) is rejected");
+  },
+);

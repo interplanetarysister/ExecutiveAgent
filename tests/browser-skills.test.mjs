@@ -86,9 +86,11 @@ function fakeFetch(db) {
         return jsonRes({ message: "permission denied for sequence audit_log_id_seq" }, 403);
       }
       const filters = [...u.searchParams.entries()]
-        .filter(([k]) => !["select", "order", "limit", "offset"].includes(k))
-        .map(([k, v]) => [k, v.replace(/^eq\./, "")]);
-      const match = (row) => filters.every(([k, v]) => String(row[k]) === v);
+        .filter(([k]) => !["select", "order", "limit", "offset"].includes(k));
+      const match = (row) => filters.every(([k, v]) => {
+        if (v.startsWith("in.(")) return v.slice(4, -1).split(",").includes(String(row[k]));
+        return String(row[k]) === v.replace(/^eq\./, "");
+      });
       if (method === "GET") return jsonRes(rows.filter(match).map(r => ({ ...r })));
       if (method === "POST") {
         const payload = JSON.parse(init.body);
@@ -101,7 +103,12 @@ function fakeFetch(db) {
       }
       if (method === "PATCH") {
         const patch = JSON.parse(init.body);
-        for (const row of rows) if (match(row)) Object.assign(row, patch);
+        const updated = [];
+        for (const row of rows) if (match(row)) { Object.assign(row, patch); updated.push({ ...row }); }
+        return jsonRes(updated);
+      }
+      if (method === "DELETE") {
+        db[table] = rows.filter(r => !match(r));
         return new Response(null, { status: 204 });
       }
       return jsonRes({ message: "method not supported by fake" }, 405);
