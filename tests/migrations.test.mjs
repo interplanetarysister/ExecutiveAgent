@@ -399,6 +399,7 @@ test(
     assert.deepEqual(
       rows.map((r) => [r.name, r.memory]),
       [
+        ["IFund Marketing Research", null],
         ["Michelle Rogers (Base44)", null],
         ["Michelle Rogers — Executive Agent", true],
         ["Other Agent", null],
@@ -601,6 +602,7 @@ test(
     assert.deepEqual(
       rows.map((r) => [r.name, r.flag]),
       [
+        ["IFund Marketing Research", null],
         ["Michelle Rogers (Base44)", null],
         ["Michelle Rogers — Executive Agent", true],
         ["Other Agent", null],

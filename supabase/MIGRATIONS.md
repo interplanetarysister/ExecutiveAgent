@@ -413,6 +413,11 @@ which applies exactly this manifest.
   reserve/settle round trip, columns + partial unique indexes
   present). Idempotent, safe to re-apply.
 
+### 28. `supabase/migrations/20261217_ifund_growth_desk.sql`
+
+- **Purpose:** Owner-only funding and marketing research topics, an atomic manual filing fallback, and a paused, uncredentialed IFund Marketing Research registry row.
+- **Status:** Source only. Apply only on the ExecutiveAgent project with release authorization. Apply this before the dependent Worker and GitHub Pages release.
+
 ## DO NOT APPLY
 
 ### `executiveagent/supabase/migrations/20231123_init.sql`

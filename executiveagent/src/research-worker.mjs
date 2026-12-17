@@ -300,6 +300,11 @@ async function agentResearch(request, env) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return bad("Payload must be a JSON object");
   if (!isStr(p.title, 300) || !p.title.trim()) return bad("title is required");
   if (p.topic != null && !isStr(p.topic, 200)) return bad("topic is too long");
+  const topic = p.topic?.trim() || null;
+  const growthTopic = topic === "ifund-funding-scout" || topic === "ifund-marketing-progress";
+  if (agentCapable(agent, "ifund_marketing_only") && topic !== "ifund-marketing-progress") {
+    return json({ error: "This agent can only file IFund marketing progress" }, 403);
+  }
   if (p.summary != null && !isStr(p.summary, 5000)) return bad("summary is too long");
   if (p.body != null && !isStr(p.body, 20000)) return bad("body is too long");
   const domain = p.domain ?? "other";
@@ -325,6 +330,7 @@ async function agentResearch(request, env) {
   const derived = await deriveOwnerId(env);
   if (!derived.ok) return json({ error: "Owner derivation unavailable" }, 502);
   const ownerId = derived.ownerId;
+  if (growthTopic && !ownerId) return json({ error: "Exactly one active executive owner is required for private growth findings" }, 409);
 
   const sourceRows = (entryId) => sources.map(s => ({
     entry_id: entryId, owner_id: ownerId, title: s.title.trim(),
@@ -338,6 +344,10 @@ async function agentResearch(request, env) {
   // title+url multiset); a complete filing replays without touching
   // the counters again.
   const resumeEntry = async (entry) => {
+    if ((growthTopic || entry.topic === "ifund-funding-scout" || entry.topic === "ifund-marketing-progress")
+        && (entry.topic !== topic || !ownerId || entry.owner_id !== ownerId)) {
+      return json({ error: "Idempotency key is already bound to another research scope" }, 409);
+    }
     const existingRes = await serviceRest(env, { table: "research_sources",
       query: "entry_id=" + eq(entry.id) + "&select=title,url" });
     if (!existingRes.ok) return json({ error: "Could not load the existing entry sources", entry_id: entry.id, partial: true }, 502);
@@ -366,14 +376,14 @@ async function agentResearch(request, env) {
 
   if (idemKey) {
     const existingRes = await serviceRest(env, { table: "research_entries",
-      query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,status,owner_id&limit=1" });
+      query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,status,owner_id,topic&limit=1" });
     if (!existingRes.ok) return json({ error: "Idempotency lookup unavailable" }, 502);
     const existing = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
     if (existing) return resumeEntry(existing);
   }
 
   const entryRes = await serviceRest(env, { table: "research_entries", method: "POST", body: {
-    title: p.title.trim(), topic: p.topic?.trim() || null, domain,
+    title: p.title.trim(), topic, domain,
     summary: p.summary ?? null, body: p.body ?? null,
     owner_id: ownerId, agent_id: agent.id, agent_name: agent.name, status: "pending",
     ...(idemKey ? { idempotency_key: idemKey } : {}),
@@ -383,7 +393,7 @@ async function agentResearch(request, env) {
     // won; resume/replay its entry instead of duplicating.
     if (idemKey && entryRes.status === 409) {
       const again = await serviceRest(env, { table: "research_entries",
-        query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,status,owner_id&limit=1" });
+        query: "agent_id=" + eq(agent.id) + "&idempotency_key=" + eq(idemKey) + "&select=id,status,owner_id,topic&limit=1" });
       const winner = again.ok && Array.isArray(again.data) ? again.data[0] : null;
       if (winner) return resumeEntry(winner);
     }
