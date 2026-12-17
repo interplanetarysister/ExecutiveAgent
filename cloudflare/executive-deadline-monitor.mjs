@@ -2,7 +2,7 @@
  * Michelle Rogers Executive — scheduled deadline monitor.
  * No owner access token, Supabase service role, or browser credential is used.
  */
-const RELEASE = "2026.12.16-2";
+const RELEASE = "2026.12.17-1";
 const json = (obj,status=200,extraHeaders) => new Response(JSON.stringify(
   obj && typeof obj === "object" && typeof obj.error === "string" && !obj.code
     ? { ...obj, code: status === 404 ? "not_found" : status === 405 ? "method_not_allowed" : "error" } : obj),{

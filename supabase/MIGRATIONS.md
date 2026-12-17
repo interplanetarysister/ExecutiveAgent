@@ -418,6 +418,11 @@ which applies exactly this manifest.
 - **Purpose:** Owner-only funding and marketing research topics, an atomic manual filing fallback, and a paused, uncredentialed IFund Marketing Research registry row.
 - **Status:** Source only. Apply only on the ExecutiveAgent project with release authorization. Apply this before the dependent Worker and GitHub Pages release.
 
+### 29. `supabase/migrations/20261217_agent_write_capabilities.sql`
+
+- **Purpose:** Baseline write capabilities for every agent (owner directive 2026-12-17: no agent is read-only). Merge-preserve grant of `knowledge_entry`, `research_submission`, `browser_direct`, `browser_request`, `memory`, and `application_submissions` to the 11 active cloudflare agents; column default becomes the baseline set so new agents are never read-only; `executive.capabilities` registry seeded. Paused/unkeyed rows untouched. Money/publish checkpoints unchanged.
+- **Status:** Applied live 2026-12-17 with release 2026.12.17-1 (owner go-ahead); read back per agent after apply. Idempotent, safe to re-apply.
+
 ## DO NOT APPLY
 
 ### `executiveagent/supabase/migrations/20231123_init.sql`

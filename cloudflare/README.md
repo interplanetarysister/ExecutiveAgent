@@ -186,3 +186,23 @@ before this release deploys. Deploy via the Cloudflare API with
 `SUPABASE_URL` + fresh `BUILD_SHA` declared explicitly) and
 `keep_bindings:["secret_text","plain_text"]` (deadline monitor).
 Never delete a credential to redeploy.
+
+## Release 2026.12.17-1 (agent write capabilities)
+
+Both Workers carry release marker `2026.12.17-1`. Owner directive
+2026-12-17: no agent is read-only. Migration step 29
+(`20261217_agent_write_capabilities.sql`, additive, merge-preserve)
+grants the baseline write set — `knowledge_entry`,
+`research_submission`, `browser_direct`, `browser_request`, `memory`,
+`application_submissions` — to all 11 active cloudflare agents
+(LINK/PULSE/REACH can now file research; the seven filing specialists
+gain browser, memory, and application recording), makes the baseline
+the `capabilities` column default, and seeds the
+`executive.capabilities` registry. The console registers new agents
+with the same set and shows each agent's write capabilities. MCP
+`tools/list` is capability-filtered for agent keys. Money/publish
+checkpoints unchanged. Deploy via the Cloudflare API with
+`keep_bindings:["secret_text"]` (research Worker; plain vars
+`SUPABASE_URL` + fresh `BUILD_SHA` declared explicitly) and
+`keep_bindings:["secret_text","plain_text"]` (deadline monitor).
+Never delete a credential to redeploy.
