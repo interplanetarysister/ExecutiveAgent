@@ -32,18 +32,18 @@ export default {
         if(token.length<32||!key)throw Error("Executive scheduler binding missing");
         const ctrl=new AbortController();
         const timer=setTimeout(()=>ctrl.abort(),15000);
-        let res;
+        let result;
         try {
-          res=await fetch(new URL("/rest/v1/rpc/executive_refresh_due_tasks",base),{
+          const res=await fetch(new URL("/rest/v1/rpc/executive_refresh_due_tasks",base),{
             method:"POST",
             headers:{"apikey":key,"authorization":"Bearer "+key,"content-type":"application/json"},
             body:JSON.stringify({token}),
             redirect:"manual",
             signal:ctrl.signal
           });
+          if(!res.ok)throw Error("Executive scheduler RPC HTTP "+res.status);
+          result=await res.json();
         } finally { clearTimeout(timer); }
-        if(!res.ok)throw Error("Executive scheduler RPC HTTP "+res.status);
-        const result=await res.json();
         if(!Number.isInteger(result?.refreshed)||result.refreshed<0)throw Error("Unexpected scheduler response");
         console.log(JSON.stringify({event:"deadline_refresh_ok",release:RELEASE,refreshed:result.refreshed,ms:Date.now()-started}));
       } catch (error) {
